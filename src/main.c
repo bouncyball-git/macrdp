@@ -483,6 +483,8 @@ static int run_auth_test(void)
 			n_fail++;                                                          \
 	} while (0)
 
+	CHECK(!macrdp_auth_login("alice", ""), "empty password REJECTED before PAM");
+	CHECK(!macrdp_auth_login("alice", NULL), "missing password REJECTED before PAM");
 	CHECK(macrdp_auth_authorize("alice"), "alice claims the unowned session");
 	CHECK(!macrdp_auth_authorize("alice"), "alice's 2nd CONCURRENT connection REJECTED (single active)");
 	CHECK(!macrdp_auth_authorize("bob"), "bob REJECTED while alice is active");

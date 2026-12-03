@@ -60,9 +60,16 @@ static bool pam_check(const char* service, const char* user, const char* passwor
 		return false;
 	}
 
+	const char* step = "authenticate";
 	rc = pam_authenticate(pamh, 0);
 	if (rc == PAM_SUCCESS)
+	{
+		step = "account";
 		rc = pam_acct_mgmt(pamh, 0);
+	}
+	if (rc != PAM_SUCCESS)
+		wlog_warn("auth: PAM %s for '%s' via '%s' failed: %s (%d)", step, user, service,
+		          pam_strerror(pamh, rc), rc);
 
 	pam_end(pamh, rc);
 	return rc == PAM_SUCCESS;
@@ -204,7 +211,17 @@ bool macrdp_auth_login(const char* user, const char* password)
 		wlog_warn("auth: '%s' not in allowlist", user);
 		return false;
 	}
-	if (!pam_check(pam_service_resolved(), user, password ? password : ""))
+	/* Never let an empty password in over the network, whatever the PAM stack would
+	 * say — an account without a password must not become remotely reachable (macOS's
+	 * own Screen Sharing and SSH refuse it too). */
+	if (!password || !*password)
+	{
+		wlog_warn("auth: '%s' sent an empty password — refused (set a password on the "
+		          "account, or save it in the RDP client)",
+		          user);
+		return false;
+	}
+	if (!pam_check(pam_service_resolved(), user, password))
 	{
 		wlog_warn("auth: PAM rejected '%s'", user);
 		return false;
