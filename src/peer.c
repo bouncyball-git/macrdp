@@ -561,6 +561,16 @@ static BOOL peer_post_connect(freerdp_peer* client)
 		macrdp_gfx_set_view(ctx, info.width, info.height); /* → surfaces + cap_w/cap_h */
 	}
 
+	{
+		const char* ch = freerdp_settings_get_string(settings, FreeRDP_ClientHostname);
+		wlog_info("peer: client '%s', build %" PRIu32 ", OS type %" PRIu32 ".%" PRIu32
+		          ", keyboard layout 0x%08" PRIX32 " type %" PRIu32,
+		          ch ? ch : "", freerdp_settings_get_uint32(settings, FreeRDP_ClientBuild),
+		          freerdp_settings_get_uint32(settings, FreeRDP_OsMajorType),
+		          freerdp_settings_get_uint32(settings, FreeRDP_OsMinorType),
+		          freerdp_settings_get_uint32(settings, FreeRDP_KeyboardLayout),
+		          freerdp_settings_get_uint32(settings, FreeRDP_KeyboardType));
+	}
 	wlog_info("peer: %s connected, desktop %" PRIu32 "x%" PRIu32 "x%" PRIu32, client->hostname,
 	          freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth),
 	          freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight),

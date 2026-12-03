@@ -1,0 +1,50 @@
+Honour a scancode prefix sent in the TS_KEYBOARD_EVENT keyCode high byte.
+
+Some Windows clients send extended keys as keyCode 0x01xx / 0xE0xx (and Pause as
+0x02xx / 0xE1xx) with keyboardFlags not carrying KBD_FLAGS_EXTENDED. FreeRDP
+warned and dropped the high byte, so the arrow keys, Home/End, PgUp/PgDn,
+Insert/Delete, right Ctrl/Alt, keypad Enter and divide arrived as keypad keys.
+Fold the prefix into keyboardFlags instead. Applied by scripts/build-freerdp.sh
+after 0001.
+
+diff --git a/libfreerdp/core/input.c b/libfreerdp/core/input.c
+index adca0ee..e38e6e4 100644
+--- a/libfreerdp/core/input.c
++++ b/libfreerdp/core/input.c
+@@ -735,12 +735,30 @@ static BOOL input_recv_keyboard_event(rdpInput* input, wStream* s)
+ 	if (keyboardFlags & KBD_FLAGS_RELEASE)
+ 		keyboardFlags &= ~KBD_FLAGS_DOWN;
+ 
+-	if (keyCode & 0xFF00)
+-		WLog_WARN(TAG,
+-		          "Problematic [MS-RDPBCGR] 2.2.8.1.1.3.1.1.1 Keyboard Event (TS_KEYBOARD_EVENT) "
+-		          "keyCode=0x%04" PRIx16
+-		          ", high byte values should be sent in keyboardFlags field, ignoring.",
+-		          keyCode);
++	/* Some Windows clients put the scancode prefix in keyCode's high byte (E0 or
++	 * FreeRDP's KBDEXT 0x01 for extended keys, E1 / 0x02 for Pause) instead of in
++	 * keyboardFlags. Dropping it turns the arrow/navigation block, right Ctrl/Alt,
++	 * keypad Enter and divide into their keypad/left-hand twins, so fold it into
++	 * the flags instead. */
++	switch (keyCode >> 8)
++	{
++		case 0x00:
++			break;
++		case 0x01:
++		case 0xE0:
++			keyboardFlags |= KBD_FLAGS_EXTENDED;
++			break;
++		case 0x02:
++		case 0xE1:
++			keyboardFlags |= KBD_FLAGS_EXTENDED1;
++			break;
++		default:
++			WLog_WARN(TAG,
++			          "Problematic [MS-RDPBCGR] 2.2.8.1.1.3.1.1.1 Keyboard Event (TS_KEYBOARD_EVENT) "
++			          "keyCode=0x%04" PRIx16 ", unknown high byte, ignoring it.",
++			          keyCode);
++			break;
++	}
+ 
+ 	/* only pass input if we are actually connected */
+ 	if (!rdp_has_reached_state(input->context->rdp, CONNECTION_STATE_ACTIVE))

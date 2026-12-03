@@ -52,7 +52,16 @@ struct macrdp_input
 	macrdp_modmap modmap;     /* effective layout (never AUTO) */
 	uint8_t       media_down; /* bit per held media key (see media_key) */
 	uint8_t       unmapped_logged[32]; /* bit per scancode (base 0-127, ext 128-255) */
+
+	/* What each held scancode posted (SC_IDX), so its release undoes exactly that —
+	 * even if Num Lock or the layout changed while it was down — a stray release is
+	 * dropped, and a repeat re-posts the same key. NO_KEY = not held; VK_CONSUMED =
+	 * held, but its press was handled in full (Num Lock, a clipboard shortcut). */
+	uint16_t sc_vk[256];
 };
+
+#define SC_IDX(sc, ext) (((ext) ? 128 : 0) | ((sc) & 0x7F))
+#define VK_CONSUMED 0xFFFD
 
 static long mono_ms(void)
 {
@@ -388,7 +397,11 @@ static void post(CGEventRef ev)
 	CFRelease(ev);
 }
 
-static void post_key(struct macrdp_input* in, uint16_t vk, bool down, bool repeat)
+/* Post one key event with the current modifier flags. A client autorepeat is just
+ * another keyDown: AppKit ignores injected events flagged kCGKeyboardEventAutorepeat
+ * (a held letter, Backspace or arrow then acts only once — press-and-hold swallows
+ * the rest), so the flag is never set. */
+static void post_key(struct macrdp_input* in, uint16_t vk, bool down)
 {
 	CGEventRef ev = CGEventCreateKeyboardEvent(in->src, (CGKeyCode)vk, down);
 	if (!ev)
@@ -397,9 +410,21 @@ static void post_key(struct macrdp_input* in, uint16_t vk, bool down, bool repea
 	if (is_keypad_or_arrow(vk))
 		f |= kCGEventFlagMaskNumericPad;
 	CGEventSetFlags(ev, f);
-	if (repeat)
-		CGEventSetIntegerValueField(ev, kCGKeyboardEventAutorepeat, 1);
 	post(ev);
+}
+
+/* A whole Cmd+<key> press, whatever modifiers are held (Windows' Shift+Insert,
+ * Ctrl+Insert and Shift+Delete clipboard shortcuts). */
+static void post_cmd_shortcut(struct macrdp_input* in, uint16_t vk)
+{
+	for (int d = 1; d >= 0; d--)
+	{
+		CGEventRef ev = CGEventCreateKeyboardEvent(in->src, (CGKeyCode)vk, d);
+		if (!ev)
+			return;
+		CGEventSetFlags(ev, kCGEventFlagMaskCommand);
+		post(ev);
+	}
 }
 
 /* ---- lifecycle ---- */
@@ -455,6 +480,8 @@ macrdp_input* macrdp_input_open(const macrdp_input_geometry* geom)
 	CGEventSourceSetLocalEventsSuppressionInterval(in->src, 0.0);
 	CGEventSourceSetUserData(in->src, MACRDP_EVENT_TAG);
 	in->numlock = true; /* until the client's Synchronize says otherwise */
+	for (int i = 0; i < 256; i++)
+		in->sc_vk[i] = NO_KEY;
 	in->hid = open_hid_system();
 	if (!in->hid)
 		wlog_warn("input: IOHIDSystem unavailable — Caps Lock sync disabled");
@@ -497,10 +524,34 @@ void macrdp_input_key(macrdp_input* in, int scancode, bool extended, bool down)
 			return;
 		}
 	}
+	const int idx = SC_IDX(scancode, extended);
+	if (!down)
+	{
+		const uint16_t vk = in->sc_vk[idx];
+		in->sc_vk[idx] = NO_KEY;
+		if (vk == NO_KEY || vk == VK_CONSUMED)
+			return; /* stray release (client shortcut, focus change), or nothing to undo */
+		in->keydown[vk] = 0;
+		if (vk == kVK_CapsLock)
+			return;
+		if (modifier_flag(vk))
+			recompute_flags(in); /* the modifier's own event carries the new state */
+		post_key(in, vk, false);
+		return;
+	}
+	if (in->sc_vk[idx] != NO_KEY)
+	{
+		/* Client autorepeat: the same key again. macOS never repeats modifiers or
+		 * Caps Lock, and a consumed press stays consumed. */
+		const uint16_t vk = in->sc_vk[idx];
+		if (vk != VK_CONSUMED && vk != kVK_CapsLock && !modifier_flag(vk))
+			post_key(in, vk, true);
+		return;
+	}
+
 	uint16_t vk = extended ? ext_key(scancode) : base_key(scancode);
 	if (vk == NO_KEY)
 	{
-		const int idx = (extended ? 128 : 0) + (scancode & 0x7F);
 		if (!(in->unmapped_logged[idx / 8] & (1u << (idx % 8))))
 		{
 			in->unmapped_logged[idx / 8] |= (uint8_t)(1u << (idx % 8));
@@ -521,38 +572,66 @@ void macrdp_input_key(macrdp_input* in, int scancode, bool extended, bool down)
 	 * Shift+arrow can't select. */
 	if (!extended && scancode == 0x45)
 	{
-		if (down)
-			in->numlock = !in->numlock;
+		in->numlock = !in->numlock;
+		in->sc_vk[idx] = VK_CONSUMED;
 		return;
 	}
 	if (!extended && !in->numlock)
 	{
 		const uint16_t nav = keypad_nav_key(scancode);
 		if (nav == NO_KEY_NAV_NONE)
-			return; /* keypad 5 without Num Lock does nothing */
+		{
+			in->sc_vk[idx] = VK_CONSUMED; /* keypad 5 without Num Lock does nothing */
+			return;
+		}
 		if (nav != NO_KEY)
 			vk = nav;
+	}
+
+	/* Windows clipboard shortcuts on the Insert/Delete keys (a Mac has no Insert:
+	 * plain Insert stays Help, its key position). Shift+Insert pastes, Ctrl+Insert
+	 * copies (Ctrl is Control or Command, depending on the layout), Shift+Delete
+	 * cuts. */
+	{
+		const CGEventFlags m = in->flags & (kCGEventFlagMaskShift | kCGEventFlagMaskControl |
+		                                    kCGEventFlagMaskCommand | kCGEventFlagMaskAlternate);
+		const bool         shift_only = m == kCGEventFlagMaskShift;
+		const bool ctrl_only = m == kCGEventFlagMaskControl || m == kCGEventFlagMaskCommand;
+		uint16_t   shortcut = NO_KEY;
+		if (vk == kVK_Help && shift_only)
+			shortcut = kVK_ANSI_V;
+		else if (vk == kVK_Help && ctrl_only)
+			shortcut = kVK_ANSI_C;
+		else if (vk == kVK_ForwardDelete && extended && shift_only)
+			shortcut = kVK_ANSI_X;
+		if (shortcut != NO_KEY)
+		{
+			post_cmd_shortcut(in, shortcut);
+			in->sc_vk[idx] = VK_CONSUMED;
+			return;
+		}
 	}
 
 	/* Caps Lock is a lock state on macOS: toggle it through IOHID on press. A posted
 	 * kVK_CapsLock key event does not change the lock. */
 	if (vk == kVK_CapsLock)
 	{
-		if (down && !in->keydown[vk] && in->hid)
+		if (in->hid)
 		{
 			bool cur = false;
 			IOHIDGetModifierLockState(in->hid, kIOHIDCapsLockState, &cur);
 			set_caps_lock(in, !cur);
 		}
-		in->keydown[vk] = down;
+		in->keydown[vk] = 1;
+		in->sc_vk[idx] = vk;
 		return;
 	}
 
-	const bool repeat = down && in->keydown[vk];
-	in->keydown[vk] = down;
+	in->sc_vk[idx] = vk;
+	in->keydown[vk] = 1;
 	if (modifier_flag(vk))
-		recompute_flags(in); /* the modifier's own event carries the new state */
-	post_key(in, vk, down, repeat);
+		recompute_flags(in);
+	post_key(in, vk, true);
 }
 
 void macrdp_input_unicode(macrdp_input* in, uint32_t cu)
@@ -752,8 +831,10 @@ void macrdp_input_release_keys(macrdp_input* in)
 			continue;
 		in->keydown[vk] = 0;
 		recompute_flags(in);
-		post_key(in, (uint16_t)vk, false, false);
+		post_key(in, (uint16_t)vk, false);
 	}
+	for (int i = 0; i < 256; i++)
+		in->sc_vk[i] = NO_KEY;
 	for (int i = 0; i < (int)(sizeof(MEDIA_KEYS) / sizeof(MEDIA_KEYS[0])); i++)
 		if (in->media_down & (1u << i))
 			macrdp_post_system_key(MEDIA_KEYS[i].nx, false, MACRDP_EVENT_TAG);

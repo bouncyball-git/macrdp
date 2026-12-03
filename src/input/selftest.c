@@ -315,15 +315,74 @@ int macrdp_input_selftest(const macrdp_input_geometry* g)
 		                    "keys: release_keys lifts held Shift+Cmd", "modifiers still set");
 	}
 
-	/* 6. Autorepeat: a second down without an up is flagged as a repeat. */
+	/* 6. Client autorepeat: each repeated down is another plain keyDown (AppKit
+	 * ignores injected events flagged autorepeat — a held key would act once); a
+	 * held modifier's repeats post nothing. */
 	{
+		macrdp_input_key(in, 0x2A, false, true);
+		macrdp_input_key(in, 0x2A, false, true); /* Shift repeat: nothing */
+		macrdp_input_key(in, 0x1E, false, true);
 		macrdp_input_key(in, 0x1E, false, true);
 		macrdp_input_key(in, 0x1E, false, true);
 		macrdp_input_key(in, 0x1E, false, false);
-		n = macrdp_evtap_take(3, got);
-		macrdp_evtap_result(n == 3 && got[0].repeat == 0 && got[1].type == kCGEventKeyDown && got[1].repeat == 1 &&
-		           got[2].type == kCGEventKeyUp,
-		       "keys: autorepeat flag", "second keyDown not marked autorepeat");
+		macrdp_input_key(in, 0x2A, false, false);
+		n = macrdp_evtap_take(6, got);
+		bool ok = n == 6 && got[0].type == kCGEventFlagsChanged && got[5].type == kCGEventFlagsChanged;
+		for (int i = 1; ok && i <= 3; i++)
+			ok = got[i].type == kCGEventKeyDown && got[i].keycode == kVK_ANSI_A && got[i].repeat == 0 &&
+			     (got[i].flags & kCGEventFlagMaskShift);
+		char why[96];
+		snprintf(why, sizeof(why), "%d events (want 6), repeat flags %lld %lld", n,
+		         n > 2 ? (long long)got[2].repeat : -1, n > 3 ? (long long)got[3].repeat : -1);
+		macrdp_evtap_result(ok && got[4].type == kCGEventKeyUp, "keys: held Shift+A repeats as plain keyDowns",
+		                    why);
+	}
+
+	/* 6b. A release undoes what the press posted, even if Num Lock flipped while the
+	 * key was down; a release without a press posts nothing. */
+	{
+		const bool caps = (CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) &
+		                   kCGEventFlagMaskAlphaShift) != 0;
+		macrdp_input_sync_locks(in, caps, false, false);
+		macrdp_input_key(in, 0x4B, false, true);  /* keypad 4, Num Lock off → Left down */
+		macrdp_input_sync_locks(in, caps, true, false);
+		macrdp_input_key(in, 0x4B, false, false); /* → Left up, not Keypad4 up */
+		macrdp_input_key(in, 0x57, false, false); /* stray F11 release */
+		const macrdp_key_exp e[] = {
+			{ kCGEventKeyDown, kVK_LeftArrow, kCGEventFlagMaskNumericPad },
+			{ kCGEventKeyUp, kVK_LeftArrow, kCGEventFlagMaskNumericPad },
+		};
+		n = macrdp_evtap_take(2, got);
+		macrdp_evtap_check_keys("keys: release matches press; stray release dropped", got, n, e, 2);
+	}
+
+	/* 6c. Windows clipboard keys: Shift+Insert → Cmd+V, Ctrl+Insert → Cmd+C,
+	 * Shift+Delete → Cmd+X; plain Insert is Help. */
+	{
+		macrdp_input_key(in, 0x2A, false, true);
+		press(in, 0x52, true);
+		press(in, 0x53, true);
+		macrdp_input_key(in, 0x2A, false, false);
+		macrdp_input_key(in, 0x1D, false, true);
+		press(in, 0x52, true);
+		macrdp_input_key(in, 0x1D, false, false);
+		press(in, 0x52, true);
+		const macrdp_key_exp e[] = {
+			{ kCGEventFlagsChanged, kVK_Shift, kCGEventFlagMaskShift },
+			{ kCGEventKeyDown, kVK_ANSI_V, kCGEventFlagMaskCommand },
+			{ kCGEventKeyUp, kVK_ANSI_V, kCGEventFlagMaskCommand },
+			{ kCGEventKeyDown, kVK_ANSI_X, kCGEventFlagMaskCommand },
+			{ kCGEventKeyUp, kVK_ANSI_X, kCGEventFlagMaskCommand },
+			{ kCGEventFlagsChanged, kVK_Shift, 0 },
+			{ kCGEventFlagsChanged, kVK_Control, kCGEventFlagMaskControl },
+			{ kCGEventKeyDown, kVK_ANSI_C, kCGEventFlagMaskCommand },
+			{ kCGEventKeyUp, kVK_ANSI_C, kCGEventFlagMaskCommand },
+			{ kCGEventFlagsChanged, kVK_Control, 0 },
+			{ kCGEventKeyDown, kVK_Help, 0 },
+			{ kCGEventKeyUp, kVK_Help, 0 },
+		};
+		n = macrdp_evtap_take(12, got);
+		macrdp_evtap_check_keys("keys: Shift/Ctrl+Insert, Shift+Delete clipboard", got, n, e, 12);
 	}
 
 	/* 7. Unicode path: the string travels in the event, layout-independent; the

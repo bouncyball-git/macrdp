@@ -94,6 +94,16 @@ Keyboard details (all covered by `--input-test` and the loopback probe):
 - FreeRDP drops a Synchronize received before the connection is ACTIVE, but
   Windows clients send theirs during finalization;
   `patches/freerdp/0001-accept-sync-event-during-finalization.patch` fixes that.
+- Some Windows clients send extended keys with the E0 prefix in the keyCode
+  high byte (0x0148 = Up) instead of keyboardFlags; FreeRDP dropped it, turning
+  arrows/Home/End/PgUp/PgDn/Insert/Delete into keypad keys.
+  `patches/freerdp/0002-keyboard-event-prefix-in-keycode-high-byte.patch`.
+- Client autorepeat is posted as plain keyDowns: AppKit ignores injected events
+  flagged autorepeat (a held letter, Backspace or arrow acts once). Modifiers
+  don't repeat. Each scancode's release undoes what its press posted; stray
+  releases are dropped.
+- Insert → Help (its Mac position); Shift+Insert → Cmd+V, Ctrl+Insert → Cmd+C,
+  Shift+Delete → Cmd+X (Windows clipboard keys).
 
 ## 5. Permissions (TCC)
 
