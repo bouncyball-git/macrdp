@@ -393,19 +393,40 @@ static UINT gfx_caps_advertise(RdpgfxServerContext*             context,
 	if (ctx->codec_pref == MACRDP_CODEC_PREF_NO_AVC)
 		return gfx_confirm_v8(context, ctx, adv, MACRDP_CODEC_PROGRESSIVE);
 
-	/* Prefer AVC: the highest advertised 10.x capset that hasn't disabled AVC.
-	 * Probe the encoder at the real surface size so a confirmed AVC420 cap is
-	 * always one the session can actually stream (no codec divergence). */
-	if (ctx->cap_w > 0 && ctx->cap_h > 0 &&
-	    macrdp_h264_available(ctx->cap_w, ctx->cap_h, ctx->h264_encoder))
+	/* AVC opt-out is per client, not per capset: v10.1 has no flags field at all, so
+	 * a client that sets AVC_DISABLED on its other 10.x capsets (FreeRDP with
+	 * /gfx:AVC420:off) still sends a flagless 10.1 — confirming that one streams
+	 * H.264 to a client that has no decoder for it. */
+	BOOL avc_disabled = FALSE;
+	for (UINT16 i = 0; i < adv->capsSetCount; i++)
+		if (adv->capsSets[i].version >= RDPGFX_CAPVERSION_10 &&
+		    (adv->capsSets[i].flags & RDPGFX_CAPS_FLAG_AVC_DISABLED))
+			avc_disabled = TRUE;
+
+	/* Probe the encoder at the real surface size so a confirmed AVC420 cap is always
+	 * one the session can actually stream (no codec divergence). If the capture is
+	 * still opening (first connect after an idle close), the size isn't known yet:
+	 * probe at the client's requested size, which the view is fitted to. */
+	int pw = ctx->cap_w, ph = ctx->cap_h;
+	if (pw <= 0 || ph <= 0)
+	{
+		const rdpSettings* st = context->rdpcontext->settings;
+		pw = ctx->fit_w > 0 ? ctx->fit_w
+		                    : (int)freerdp_settings_get_uint32(st, FreeRDP_DesktopWidth);
+		ph = ctx->fit_h > 0 ? ctx->fit_h
+		                    : (int)freerdp_settings_get_uint32(st, FreeRDP_DesktopHeight);
+		pw &= ~1; /* the session encodes even sizes */
+		ph &= ~1;
+	}
+
+	/* Prefer AVC: the highest advertised 10.x capset. */
+	if (!avc_disabled && macrdp_h264_available(pw, ph, ctx->h264_encoder))
 	{
 		const RDPGFX_CAPSET* best = NULL;
 		for (UINT16 i = 0; i < adv->capsSetCount; i++)
 		{
 			const RDPGFX_CAPSET* c = &adv->capsSets[i];
 			if (c->version < RDPGFX_CAPVERSION_10)
-				continue;
-			if (c->flags & RDPGFX_CAPS_FLAG_AVC_DISABLED)
 				continue;
 			if (!best || c->version > best->version)
 				best = c;

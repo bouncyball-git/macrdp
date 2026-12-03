@@ -12,6 +12,7 @@
 #include <freerdp/settings.h>
 
 #include <winpr/crt.h>
+#include <winpr/sam.h>
 #include <winpr/synch.h>
 #include <winpr/thread.h>
 #include <winpr/wtsapi.h>
@@ -158,6 +159,22 @@ static void account_name(const char* user, char* out, size_t cap)
 		*at = '\0';
 }
 
+/* Is `acct` (no domain) a user in the NLA SAM file? */
+static BOOL sam_has_user(const char* sam_path, const char* acct)
+{
+	if (!sam_path || !acct || !*acct)
+		return FALSE;
+	WINPR_SAM* sam = SamOpen(sam_path, TRUE);
+	if (!sam)
+		return FALSE;
+	WINPR_SAM_ENTRY* e = SamLookupUserA(sam, acct, (UINT32)strlen(acct), NULL, 0);
+	const BOOL       found = e != NULL;
+	if (e)
+		SamFreeEntry(sam, e);
+	SamClose(sam);
+	return found;
+}
+
 /* Logon callback: fires right after protocol negotiation. With NLA (automatic=
  * TRUE) the identity is already verified by the library, so authorize + claim
  * here. On the TLS path (automatic=FALSE) the identity is still empty — the
@@ -171,14 +188,39 @@ static BOOL peer_logon(freerdp_peer* client, const SEC_WINNT_AUTH_IDENTITY* iden
 		return TRUE; /* TLS: authenticate in PostConnect from settings */
 
 	char* user = identity_field(identity, identity->User, identity->UserLength);
-	char  acct[256];
+	BOOL  from_settings = FALSE;
+	if (!user || !*user)
+	{
+		/* FreeRDP >= 3.x (seen with 3.34) no longer fills the Logon identity on the
+		 * NLA server path; the client's TSCredentials land in the settings instead. */
+		free(user);
+		const char* su = freerdp_settings_get_string(client->context->settings, FreeRDP_Username);
+		user = su ? _strdup(su) : NULL;
+		from_settings = TRUE;
+	}
+	char acct[256];
 	account_name(user, acct, sizeof(acct));
+	/* The settings name is what the client CLAIMS in its (NTLM-encrypted) credentials,
+	 * not necessarily the account NTLM verified. Only accept names the SAM holds —
+	 * --set-nla-password writes exactly the allowed user — so a client authenticated
+	 * as one SAM user can't claim to be someone else. */
+	const macrdp_peer_params* params = (const macrdp_peer_params*)client->ContextExtra;
+	if (from_settings && *acct && !sam_has_user(params->ntlm_sam, acct))
+	{
+		wlog_warn("peer: NLA credentials name '%s', which is not in the SAM — refused", acct);
+		free(user);
+		return FALSE;
+	}
 	BOOL ok = *acct && macrdp_auth_authorize(acct);
 	if (ok)
 	{
 		ctx->authenticated = TRUE;
 		snprintf(ctx->owner_user, sizeof(ctx->owner_user), "%s", acct);
 	}
+	else
+		/* FreeRDP drops the connection on a FALSE Logon without saying why. */
+		wlog_warn("peer: NLA logon for '%s' (account '%s', flags 0x%x) refused", user ? user : "(null)",
+		          acct, (unsigned)identity->Flags);
 	free(user);
 	return ok;
 }
@@ -753,8 +795,11 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 		{
 			if (!macrdp_gfx_open(ctx))
 				break;
-			/* Same gate for Display Control; failure is non-fatal (stream 1:1). */
-			if (ctx->disp && !ctx->disp_opened)
+			/* Same gate for Display Control; failure is non-fatal (stream 1:1). It must
+			 * wait for READY like GFX: "joined" comes first, and an open attempted
+			 * then fails — and is never retried. */
+			if (ctx->disp && !ctx->disp_opened &&
+			    WTSVirtualChannelManagerGetDrdynvcState(ctx->vcm) == DRDYNVC_STATE_READY)
 			{
 				ctx->disp_opened = TRUE; /* attempt once */
 				if (ctx->disp->Open(ctx->disp) != CHANNEL_RC_OK)

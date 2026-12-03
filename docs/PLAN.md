@@ -95,6 +95,8 @@ swaps Ctrl⇄Command so a PC user's Ctrl+C/V/Z just works.
 scripts/build-freerdp.sh          # once: FreeRDP 3.34.1 -> deps/install
 ./build.sh                        # debug   -> build/debug/macrdp
 ./build.sh release                # release -> build/release/macrdp
+scripts/build-test-client.sh      # once: headless sfreerdp -> deps/client
+scripts/loopback-test.sh          # end-to-end loopback test (NLA, AVC420, Progressive, audio)
 ```
 
 CMake finds FreeRDP through `deps/install/lib/pkgconfig` (prepended to
@@ -141,7 +143,11 @@ Caps Lock via IOHID.
 *Done when:* `--input-test` moves the pointer across a Retina display
 corner-to-corner and types text; double-click selects a word.
 
-### Phase 5 — Streaming end to end — implemented (VideoToolbox backend), needs a client test
+### Phase 5 — Streaming end to end — verified headless (`scripts/loopback-test.sh`), needs a real client test
+Loopback: `scripts/build-test-client.sh` builds FreeRDP's headless `sfreerdp`
+into `deps/client`; the test logs in with NLA (throwaway SAM in a temp
+`XDG_CONFIG_HOME`) and checks AVC420 via VideoToolbox, Progressive, and
+AVC420 + RDPSND stream and get every frame acked.
 H.264 backend list → `h264_videotoolbox` (realtime, no B-frames, poll the async
 output so it is one-in-one-out) → `libx264`. Notice/Progressive/ClearCodec
 paths unchanged.
