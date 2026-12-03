@@ -37,11 +37,30 @@ typedef struct
 	int                 clipboard; /* CLIPRDR bidirectional clipboard redirection (default on) */
 	int                 audio;     /* RDPSND server→client audio output (default on) */
 
+	int                 menubar;   /* menu bar status item: 1 on, 0 off, -1 auto (= when
+	                                * running from macrdp.app) — see ui/menubar.h */
+
 	const volatile sig_atomic_t* stop; /* set by signal handler → graceful stop */
 } macrdp_server_config;
 
 /* Run the RDP listener until *cfg->stop becomes nonzero. Returns 0 on clean
- * shutdown, <0 on fatal error. */
+ * shutdown, <0 on fatal error. May be called again after it returns (the menu
+ * bar's Stop/Start); the single-instance lock is kept for the process lifetime. */
 int macrdp_server_run(const macrdp_server_config* cfg);
+
+/* Listener state, for the menu bar (any thread). */
+typedef enum
+{
+	MACRDP_SERVER_STOPPED,
+	MACRDP_SERVER_STARTING,
+	MACRDP_SERVER_LISTENING,
+	MACRDP_SERVER_FAILED, /* last start failed; see macrdp_server_error() */
+} macrdp_server_state;
+
+macrdp_server_state macrdp_server_get_state(void);
+/* Short reason for FAILED (e.g. "port 3389 is in use"); "" otherwise. Copied out. */
+void                macrdp_server_error(char* out, size_t n);
+/* NLA on (SAM present) for the running listener. */
+int                 macrdp_server_nla(void);
 
 #endif /* MACRDP_SERVER_H */

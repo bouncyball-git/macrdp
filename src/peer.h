@@ -98,9 +98,31 @@ typedef struct
 	BOOL                 clip_attempted;  /* tried to open the clipboard bridge once */
 	struct macrdp_audio* audio;           /* RDPSND⇄system audio output (NULL = off) */
 	BOOL                 audio_attempted; /* tried to open the audio channel once */
+	volatile int         kick;            /* operator asked to disconnect this client */
+	UINT64               connected_ms;    /* GetTickCount64 at accept */
 } macrdp_peer_context;
 
 /* freerdp_listener PeerAccepted callback: spawns the per-peer thread. */
 BOOL macrdp_peer_accepted(freerdp_listener* listener, freerdp_peer* client);
+
+/* ---- Connected clients, for the menu bar (any thread) ---- */
+
+typedef struct
+{
+	int  id;            /* stable for the connection's lifetime */
+	char host[64];      /* client address */
+	char user[64];      /* account, "" until logged on */
+	int  w, h;          /* client desktop size, 0 until streaming */
+	char codec[16];     /* "H.264", "RemoteFX", "ClearCodec", "" until negotiated */
+	int  streaming;     /* graphics pipeline up */
+	long seconds;       /* connected for */
+} macrdp_peer_info;
+
+/* Fill up to `max` entries; returns the number of connections (may exceed max). */
+int macrdp_peers_list(macrdp_peer_info* out, int max);
+
+/* Disconnect one client (id) or all (-1). Returns immediately; the peer thread
+ * winds down on its next loop iteration. */
+void macrdp_peers_disconnect(int id);
 
 #endif /* MACRDP_PEER_H */

@@ -1,4 +1,7 @@
+#include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #include <freerdp/channels/drdynvc.h>
@@ -911,6 +914,86 @@ static void peer_push_cursor(freerdp_peer* client, macrdp_peer_context* ctx, mac
 	}
 }
 
+/* ---- registry of live peers (menu bar status / disconnect) ---- */
+
+#define MACRDP_MAX_PEERS 16
+static pthread_mutex_t      g_peers_mu = PTHREAD_MUTEX_INITIALIZER;
+static macrdp_peer_context* g_peers[MACRDP_MAX_PEERS];
+static int                  g_peer_ids[MACRDP_MAX_PEERS];
+static char                 g_peer_hosts[MACRDP_MAX_PEERS][64];
+static int                  g_next_peer_id = 1;
+
+static void peers_add(macrdp_peer_context* ctx, const char* host)
+{
+	pthread_mutex_lock(&g_peers_mu);
+	for (int i = 0; i < MACRDP_MAX_PEERS; i++)
+		if (!g_peers[i])
+		{
+			g_peers[i] = ctx;
+			g_peer_ids[i] = g_next_peer_id++;
+			snprintf(g_peer_hosts[i], sizeof(g_peer_hosts[i]), "%s", host ? host : "?");
+			break;
+		}
+	pthread_mutex_unlock(&g_peers_mu);
+}
+
+static void peers_remove(macrdp_peer_context* ctx)
+{
+	pthread_mutex_lock(&g_peers_mu);
+	for (int i = 0; i < MACRDP_MAX_PEERS; i++)
+		if (g_peers[i] == ctx)
+			g_peers[i] = NULL;
+	pthread_mutex_unlock(&g_peers_mu);
+}
+
+int macrdp_peers_list(macrdp_peer_info* out, int max)
+{
+	int          n = 0;
+	const UINT64 now = GetTickCount64();
+	pthread_mutex_lock(&g_peers_mu);
+	for (int i = 0; i < MACRDP_MAX_PEERS; i++)
+	{
+		const macrdp_peer_context* c = g_peers[i];
+		if (!c)
+			continue;
+		if (n < max)
+		{
+			macrdp_peer_info* p = &out[n];
+			memset(p, 0, sizeof(*p));
+			p->id = g_peer_ids[i];
+			snprintf(p->host, sizeof(p->host), "%s", g_peer_hosts[i]);
+			if (c->authenticated)
+				snprintf(p->user, sizeof(p->user), "%s", c->owner_user);
+			p->streaming = c->caps_ready;
+			if (c->caps_ready)
+			{
+				p->w = c->cap_w;
+				p->h = c->cap_h;
+				snprintf(p->codec, sizeof(p->codec), "%s",
+				         c->codec == MACRDP_CODEC_AVC420       ? "H.264"
+				         : c->codec == MACRDP_CODEC_CLEARCODEC ? "ClearCodec"
+				                                               : "RemoteFX");
+			}
+			p->seconds = (long)((now - c->connected_ms) / 1000);
+		}
+		n++;
+	}
+	pthread_mutex_unlock(&g_peers_mu);
+	return n;
+}
+
+void macrdp_peers_disconnect(int id)
+{
+	pthread_mutex_lock(&g_peers_mu);
+	for (int i = 0; i < MACRDP_MAX_PEERS; i++)
+		if (g_peers[i] && (id < 0 || g_peer_ids[i] == id))
+		{
+			wlog_info("peer: %s disconnected by the operator", g_peer_hosts[i]);
+			g_peers[i]->kick = 1;
+		}
+	pthread_mutex_unlock(&g_peers_mu);
+}
+
 static DWORD WINAPI peer_mainloop(LPVOID arg)
 {
 	freerdp_peer*       client = (freerdp_peer*)arg;
@@ -927,6 +1010,8 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 		goto cleanup;
 	}
 	have_ctx = TRUE;
+	((macrdp_peer_context*)client->context)->connected_ms = GetTickCount64();
+	peers_add((macrdp_peer_context*)client->context, client->hostname);
 
 	if (!peer_configure(client, params))
 		goto cleanup;
@@ -944,7 +1029,7 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 
 	macrdp_peer_context* ctx = (macrdp_peer_context*)client->context;
 
-	while (!*params->stop)
+	while (!*params->stop && !ctx->kick)
 	{
 		HANDLE handles[40];
 		DWORD  count = client->GetEventHandles(client, handles, ARRAYSIZE(handles) - 8);
@@ -1206,7 +1291,10 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 
 cleanup:
 	if (have_ctx)
+	{
+		peers_remove((macrdp_peer_context*)client->context);
 		freerdp_peer_context_free(client);
+	}
 	freerdp_peer_free(client);
 	return 0;
 }

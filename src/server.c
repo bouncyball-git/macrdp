@@ -200,6 +200,37 @@ static void maybe_tear_down_idle_capture(int idle_timeout_s)
  * instance already holds it or on error. */
 static int g_lock_fd = -1;
 
+/* ---- listener state for the menu bar ---- */
+static pthread_mutex_t            g_state_mu = PTHREAD_MUTEX_INITIALIZER;
+static volatile macrdp_server_state g_state = MACRDP_SERVER_STOPPED;
+static char                       g_state_err[160];
+static volatile int               g_nla;
+
+static void set_state(macrdp_server_state s, const char* err)
+{
+	pthread_mutex_lock(&g_state_mu);
+	g_state = s;
+	snprintf(g_state_err, sizeof(g_state_err), "%s", err ? err : "");
+	pthread_mutex_unlock(&g_state_mu);
+}
+
+macrdp_server_state macrdp_server_get_state(void)
+{
+	return g_state;
+}
+
+void macrdp_server_error(char* out, size_t n)
+{
+	pthread_mutex_lock(&g_state_mu);
+	snprintf(out, n, "%s", g_state_err);
+	pthread_mutex_unlock(&g_state_mu);
+}
+
+int macrdp_server_nla(void)
+{
+	return g_nla;
+}
+
 static int acquire_single_instance_lock(void)
 {
 	char        path[256];
@@ -293,21 +324,37 @@ int macrdp_server_run(const macrdp_server_config* cfg)
 	char*             key = NULL;
 	freerdp_listener* listener = NULL;
 
-	/* Refuse to start a second instance — before opening any capture/screencast. */
-	g_lock_fd = acquire_single_instance_lock();
-	if (g_lock_fd < 0)
-		return -1;
+	set_state(MACRDP_SERVER_STARTING, NULL);
 
-	if (!winpr_InitializeSSL(WINPR_SSL_INIT_DEFAULT))
+	/* Refuse to start a second instance — before opening any capture/screencast. Kept
+	 * across a Stop/Start from the menu bar (a second flock in this process would
+	 * conflict with our own). */
+	if (g_lock_fd < 0)
+		g_lock_fd = acquire_single_instance_lock();
+	if (g_lock_fd < 0)
 	{
-		wlog_error("winpr_InitializeSSL failed");
+		set_state(MACRDP_SERVER_FAILED, "another macrdp is already running");
 		return -1;
 	}
-	if (!WTSRegisterWtsApiFunctionTable(FreeRDP_InitWtsApi()))
+
+	static bool once_ok;
+	if (!once_ok)
 	{
-		wlog_error("WTSRegisterWtsApiFunctionTable failed");
-		return -1;
+		if (!winpr_InitializeSSL(WINPR_SSL_INIT_DEFAULT))
+		{
+			wlog_error("winpr_InitializeSSL failed");
+			set_state(MACRDP_SERVER_FAILED, "TLS initialisation failed");
+			return -1;
+		}
+		if (!WTSRegisterWtsApiFunctionTable(FreeRDP_InitWtsApi()))
+		{
+			wlog_error("WTSRegisterWtsApiFunctionTable failed");
+			set_state(MACRDP_SERVER_FAILED, "virtual channel initialisation failed");
+			return -1;
+		}
+		once_ok = true;
 	}
+	const char* fail = "startup failed (see the log)";
 
 	cfg_dir = cfg->config_dir ? strdup(cfg->config_dir) : NULL;
 	if (!cfg_dir)
@@ -348,6 +395,7 @@ int macrdp_server_run(const macrdp_server_config* cfg)
 	macrdp_auth_init(&auth_cfg);
 	macrdp_auth_set_session_hooks(on_session_claim, on_session_release, &g_params);
 	const bool nla = cfg->ntlm_sam && access(cfg->ntlm_sam, R_OK) == 0;
+	g_nla = nla;
 	if (cfg->ntlm_sam)
 		wlog_info("auth: NLA SAM '%s' — %s", cfg->ntlm_sam,
 		          nla ? "found, NLA enabled" : "NOT found/readable, falling back to TLS+PAM");
@@ -375,10 +423,14 @@ int macrdp_server_run(const macrdp_server_config* cfg)
 	if (!listener->Open(listener, cfg->bind, (UINT16)cfg->port))
 	{
 		wlog_error("failed to bind %s:%d", cfg->bind ? cfg->bind : "0.0.0.0", cfg->port);
+		static char why[96];
+		snprintf(why, sizeof(why), "cannot listen on port %d (in use?)", cfg->port);
+		fail = why;
 		goto cleanup;
 	}
 
 	wlog_info("listening on %s:%d (TLS-only)", cfg->bind ? cfg->bind : "0.0.0.0", cfg->port);
+	set_state(MACRDP_SERVER_LISTENING, NULL);
 
 	while (!*cfg->stop)
 	{
@@ -413,6 +465,7 @@ int macrdp_server_run(const macrdp_server_config* cfg)
 	wlog_info("shutting down listener");
 	listener->Close(listener);
 	rc = 0;
+	fail = NULL;
 
 cleanup:
 	/* g_params.capture is normally already NULL here (closed on the last client's
@@ -424,5 +477,6 @@ cleanup:
 	/* cert/key are referenced by g_params and any live peer threads; intentionally
 	 * not freed (process-lifetime). cfg_dir is no longer needed. */
 	free(cfg_dir);
+	set_state(rc == 0 ? MACRDP_SERVER_STOPPED : MACRDP_SERVER_FAILED, rc == 0 ? NULL : fail);
 	return rc;
 }

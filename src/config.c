@@ -95,6 +95,8 @@ static void apply(const char* key, const char* val, macrdp_server_config* cfg, c
 		cfg->clipboard = parse_bool(val);
 	else if (strcmp(key, "audio") == 0)
 		cfg->audio = parse_bool(val);
+	else if (strcmp(key, "menubar") == 0)
+		cfg->menubar = strcmp(val, "auto") == 0 ? -1 : parse_bool(val);
 	else if (strcmp(key, "log") == 0)
 		cfg->log_path = stash(s_log, sizeof(s_log), val);
 	else if (strcmp(key, "syslog") == 0)

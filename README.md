@@ -29,6 +29,10 @@ shared, the platform layer is native macOS. Design and status: [docs/PLAN.md](do
 - **Clipboard** (text + images, both directions) and **audio** output.
 - **Auth**: TLS + PAM (your macOS password) or NLA; single owner with a
   reconnect window; display woken on connect and kept awake while connected.
+- **Menu bar app** (`macrdp.app`): status icon showing the port, the addresses
+  to connect to and the connected client; disconnect, stop/start the server,
+  permission status with shortcuts to System Settings, log, config folder,
+  Start at Login, Quit.
 
 ## Build
 
@@ -39,6 +43,7 @@ FreeRDP is **built from source** (not Homebrew's) into `deps/`:
 scripts/build-freerdp.sh      # once: FreeRDP 3.34.1 server stack -> deps/install
 ./build.sh                    # debug   -> build/debug/macrdp
 ./build.sh release            # release -> build/release/macrdp
+                              # (each build also assembles macrdp.app beside it)
 ```
 
 ## Run
@@ -48,7 +53,14 @@ build/debug/macrdp --list-displays          # pick a display UUID (default: main
 build/debug/macrdp --port 3389              # TLS + PAM: log in with your Mac account
 build/debug/macrdp --modifiers default      # force Ctrl→Control even for PC clients
 build/debug/macrdp --set-nla-password       # enable NLA (separate password), exit
+open build/debug/macrdp.app                 # menu bar app (or: macrdp --menubar)
 ```
+
+Started as `macrdp.app` (Finder, `open`, Start at Login) macrdp shows a menu
+bar icon and logs to `~/.config/macrdp/log/macrdp.log`; the plain binary stays
+headless unless given `--menubar`. The app needs its own Screen Recording and
+Accessibility grants — the menu shows whether it has them. The bundle is
+ad-hoc signed, so macOS asks again after a rebuild.
 
 On first use macOS asks for **Screen & System Audio Recording** and
 **Accessibility** (System Settings → Privacy & Security). When run from a

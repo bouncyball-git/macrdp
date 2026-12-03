@@ -91,11 +91,12 @@ add_executable(macrdp
 	src/clipboard/img.c
 	src/audio/audio.c
 	src/audio/sysaudio.m
+	src/ui/menubar.m
 )
 
 set_source_files_properties(
 	src/display.m src/capture/sck.m src/clipboard/pboard.m src/audio/sysaudio.m
-	src/input/syskeys.m
+	src/input/syskeys.m src/ui/menubar.m
 	PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 
 find_library(PAM_LIBRARY pam REQUIRED)
@@ -111,6 +112,7 @@ target_link_libraries(macrdp PRIVATE
 	"-framework CoreGraphics"
 	"-framework ApplicationServices"
 	"-framework AppKit"
+	"-framework ServiceManagement"
 	"-framework Carbon"
 	"-framework IOKit"
 	"-framework ColorSync"
@@ -123,3 +125,17 @@ set_target_properties(macrdp PROPERTIES
 	INSTALL_RPATH "${MACRDP_FREERDP_PREFIX}/lib")
 
 install(TARGETS macrdp RUNTIME DESTINATION bin)
+
+# macrdp.app beside the binary: the same executable in a bundle (menu bar mode,
+# Start at Login, its own TCC entries). Ad-hoc signed as a whole so macOS treats it
+# as one app; the FreeRDP dylibs are still found through the absolute rpath, so
+# this bundle is for this machine (a relocatable one bundles the dylibs).
+configure_file(packaging/macos/Info.plist.in ${CMAKE_BINARY_DIR}/Info.plist @ONLY)
+set(MACRDP_APP ${CMAKE_BINARY_DIR}/macrdp.app)
+add_custom_command(TARGET macrdp POST_BUILD
+	COMMAND ${CMAKE_COMMAND} -E make_directory ${MACRDP_APP}/Contents/MacOS
+	COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_BINARY_DIR}/Info.plist ${MACRDP_APP}/Contents/Info.plist
+	COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:macrdp> ${MACRDP_APP}/Contents/MacOS/macrdp
+	COMMAND codesign --force --sign - --identifier com.macrdp.server ${MACRDP_APP}
+	COMMENT "Assembling macrdp.app"
+	VERBATIM)

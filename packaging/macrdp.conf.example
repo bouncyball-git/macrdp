@@ -107,3 +107,6 @@ ntlm-sam = ~/.config/macrdp/sam
 # Alt→Option, Win→Command — right for Mac clients, which send Cmd as Win) or
 # ctrl-cmd (Ctrl⇄Command swapped, so a PC user's Ctrl+C / Ctrl+V / Ctrl+Z work).
 # modifiers = auto
+#
+# Menu bar icon: auto (the default: on when started as macrdp.app), yes or no.
+# menubar = auto

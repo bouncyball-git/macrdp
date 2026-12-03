@@ -187,6 +187,19 @@ on format list and writes UTF-8 + PNG/TIFF. `sckaudio.m` feeds `audio.c`
 *Done when:* copy/paste text and images both ways; system audio plays on the
 client.
 
+### Phase 7b — Menu bar app — implemented
+`src/ui/menubar.m`: in menu bar mode (`macrdp.app`, `--menubar`, `menubar =`)
+the server runs on a background thread and an `NSStatusItem` on the main thread
+shows its state; the menu is rebuilt on open from `macrdp_server_get_state()` and
+`macrdp_peers_list()`. Disconnect (per client), Stop/Start Server (the server
+loop is re-runnable; the instance lock is kept), permission status (Screen
+Recording / Accessibility), Open Log, Open Config Folder, Start at Login
+(`SMAppService`), Quit (waits ≤5 s for peers to close). The build assembles an
+ad-hoc signed `macrdp.app` (LSUIElement) next to the binary.
+*Verified:* menu contents and connected-client icon with a loopback client;
+SIGTERM/Quit shut down cleanly. *Still to test by hand:* Disconnect, Stop/Start,
+Start at Login, first-run grants for the app.
+
 ### Phase 7 — Session hygiene & packaging — implemented (wake/keep-awake, LaunchAgent, install.sh), untested
 Wake the display on connect (`IOPMAssertionDeclareUserActivity`) and hold a
 `PreventUserIdleDisplaySleep` assertion while streaming; lock/logout on

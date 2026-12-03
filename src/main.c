@@ -34,6 +34,7 @@
 
 #include "display.h"
 #include "input/input.h"
+#include "ui/menubar.h"
 
 /* Defined by the build from the version in CMakeLists.txt — the single source of
  * truth. Deliberately no fallback literal here: a second copy is exactly what let the
@@ -129,6 +130,10 @@ static void usage(const char* argv0)
 	       "  --config FILE      Config file (default: ~/.config/macrdp/macrdp.conf; CLI overrides)\n"
 	       "  --bind ADDR        Listen address (default: all interfaces)\n"
 	       "  --port PORT        Listen port (default: %d)\n"
+	       "  --menubar          Show a menu bar icon to watch and control the server\n"
+	       "                     (default when started as macrdp.app; logs then go to\n"
+	       "                     ~/.config/macrdp/log/macrdp.log unless --log is given)\n"
+	       "  --no-menubar       Headless, even from macrdp.app (LaunchAgent)\n"
 	       "  --log FILE         Append all logs (ours + FreeRDP's) to FILE instead of stderr.\n"
 	       "                     A bare name goes in ~/.config/macrdp/log/ (created if needed);\n"
 	       "                     an absolute path is used as given.\n"
@@ -684,6 +689,7 @@ int main(int argc, char** argv)
 		.lock_on_release = 0, /* default: leave the session untouched on disconnect */
 		.clipboard = 1,       /* default: clipboard redirection on (client must enable it too) */
 		.audio = 1,           /* default: audio output on (client must enable it too) */
+		.menubar = -1,        /* auto: on when running from macrdp.app */
 		.stop = &g_stop,
 	};
 
@@ -725,6 +731,8 @@ int main(int argc, char** argv)
 		OPT_SYSLOG,
 		OPT_LOG_LEVEL,
 		OPT_SYSLOG_FACILITY,
+		OPT_MENUBAR,
+		OPT_NO_MENUBAR,
 	};
 	static const struct option opts[] = {
 		{ "bind", required_argument, NULL, 'b' },
@@ -750,6 +758,8 @@ int main(int argc, char** argv)
 		{ "syslog", no_argument, NULL, OPT_SYSLOG },
 		{ "log-level", required_argument, NULL, OPT_LOG_LEVEL },
 		{ "syslog-facility", required_argument, NULL, OPT_SYSLOG_FACILITY },
+		{ "menubar", no_argument, NULL, OPT_MENUBAR },
+		{ "no-menubar", no_argument, NULL, OPT_NO_MENUBAR },
 #ifdef MACRDP_DIAGNOSTICS
 		{ "capture-test", no_argument, NULL, OPT_CAPTURE_TEST },
 		{ "input-test", no_argument, NULL, OPT_INPUT_TEST },
@@ -786,6 +796,16 @@ int main(int argc, char** argv)
 	}
 	if (*config_path)
 		macrdp_config_load(config_path, &cfg, allow, sizeof(allow) / sizeof(allow[0]), &allow_n);
+
+	/* Old macOS passes -psn_X_Y to apps started from Finder; it is not ours. */
+	for (int i = 1; i < argc; i++)
+		if (strncmp(argv[i], "-psn_", 5) == 0)
+		{
+			for (int j = i; j < argc; j++)
+				argv[j] = argv[j + 1];
+			argc--;
+			i--;
+		}
 
 	int c;
 	while ((c = getopt_long(argc, argv, "b:p:Vh", opts, NULL)) != -1)
@@ -857,6 +877,12 @@ int main(int argc, char** argv)
 				break;
 			case OPT_NO_AVC:
 				cfg.codec_pref = MACRDP_CODEC_PREF_NO_AVC;
+				break;
+			case OPT_MENUBAR:
+				cfg.menubar = 1;
+				break;
+			case OPT_NO_MENUBAR:
+				cfg.menubar = 0;
 				break;
 			case OPT_LOG:
 				cfg.log_path = optarg;
@@ -990,6 +1016,12 @@ int main(int argc, char** argv)
 			          "on stderr");
 	}
 
+	const bool menubar = cfg.menubar > 0 || (cfg.menubar < 0 && macrdp_menubar_in_bundle());
+	/* Started from Finder/login items there is no terminal: give the log a file so
+	 * the menu's Open Log has something to show. */
+	if (menubar && !(cfg.log_path && *cfg.log_path) && !cfg.use_syslog && !isatty(STDERR_FILENO))
+		cfg.log_path = "macrdp.log";
+
 	if (cfg.log_path && *cfg.log_path)
 	{
 		char log_buf[1024];
@@ -1006,6 +1038,13 @@ int main(int argc, char** argv)
 	if (input_test)
 		return run_input_test() == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 #endif
+
+	if (menubar)
+	{
+		const int st = macrdp_menubar_run(&cfg, &g_stop);
+		wlog_info("macrdp exiting (status %d)", st);
+		return st;
+	}
 
 	int rc = macrdp_server_run(&cfg);
 	wlog_info("macrdp exiting (rc=%d)", rc);
