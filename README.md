@@ -11,7 +11,7 @@ mobile clients.
 It is a port of [wayrdp](https://github.com/bouncyball-git/wayrdp) (the same server for
 Wayland): the RDP core is shared, the platform layer is native macOS.
 
-> Status: **v0.9.** Streaming (RemoteFX Progressive, H.264), keyboard and mouse,
+> Status: **v1.0.** Streaming (RemoteFX Progressive, H.264), keyboard and mouse,
 > resizing and clipboard verified with a Windows client; audio, NLA and H.264
 > verified with FreeRDP over loopback. Menu bar app; `./build.sh -package` makes a
 > self-contained app (Apple Silicon; needs a Developer ID to pass Gatekeeper).

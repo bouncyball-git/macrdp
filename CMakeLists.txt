@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 
 # The single source of truth for the version (see --version). configure.sh sets
 # the "-dev" suffix for the dev modes (debug/asan).
-project(macrdp VERSION 0.9.0 LANGUAGES C OBJC)
+project(macrdp VERSION 1.0.0 LANGUAGES C OBJC)
 set(MACRDP_VERSION_SUFFIX "" CACHE STRING "Version suffix; configure.sh sets -dev for dev builds")
 set(MACRDP_VERSION "${PROJECT_VERSION}${MACRDP_VERSION_SUFFIX}")
 
