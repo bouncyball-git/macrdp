@@ -461,8 +461,8 @@ int macrdp_session_tick(macrdp_session* s)
 		return 1; /* encoders still buffering (AVC warmup) — frame carried nothing */
 
 	if (fid % 60 == 0)
-		wlog_info("session: %u frames sent, last ack %u (%d surface commands)", fid, s->last_ack,
-		          sent);
+		wlog_debug("session: %u frames sent, last ack %u (%d surface commands)", fid, s->last_ack,
+		           sent);
 	if (s->need_initial)
 	{
 		s->need_initial = 0; /* a frame went out — stop forcing */

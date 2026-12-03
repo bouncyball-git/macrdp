@@ -62,10 +62,8 @@ typedef struct
 	int                  mod_ctrl, mod_alt; /* modifier state, for the switch hotkey */
 	int                  ptr_x, ptr_y; /* last pointer position injected (RDP coords) */
 	BOOL                 ptr_known;
-	/* Input received from the client (diagnostics, logged periodically). */
-	unsigned             in_keys, in_unicode, in_mouse, in_rel, in_logged;
-	UINT64               in_log_ms;
-	BOOL                 dbg_held; /* a button is down (debug logging only) */
+	BOOL                 input_warned; /* said once that input can't be injected */
+	BOOL                 rel_warned;   /* said once that relative motion is ignored */
 	BOOL                 pause_seq; /* inside a Pause (E1 Ctrl + Num Lock) sequence */
 	BOOL                 sync_seen; /* client sent Synchronize; sync_flags valid */
 	UINT32               sync_flags;

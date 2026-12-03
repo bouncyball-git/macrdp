@@ -232,6 +232,18 @@ static BOOL peer_logon(freerdp_peer* client, const SEC_WINNT_AUTH_IDENTITY* iden
 /* ---- FreeRDP input callbacks → CGEvent. ctx->input is NULL until streaming
  * starts, so all of these no-op safely before then. ---- */
 
+/* Input arrived from the client. Nothing about it is logged (no keystrokes, clicks
+ * or positions); only, once, the case where it can't be delivered — the injector
+ * isn't open once streaming has started (Accessibility not granted). */
+static void input_seen(macrdp_peer_context* ctx)
+{
+	if (ctx->input || ctx->input_warned || !ctx->session)
+		return;
+	ctx->input_warned = TRUE;
+	wlog_warn("input: the client is typing/clicking but input injection is not available — "
+	          "grant Accessibility to macrdp (System Settings → Privacy & Security)");
+}
+
 /* Forward one key to the injector, tracking left/right Ctrl and Alt for the
  * Ctrl+Alt+<n> view-switch chord (only keys that really reach the Mac count, so
  * AltGr's dropped fake Ctrl never makes AltGr+<digit> a view switch). */
@@ -260,9 +272,7 @@ static BOOL peer_keyboard_event(rdpInput* input, UINT16 flags, UINT8 code)
 	macrdp_peer_context* ctx = (macrdp_peer_context*)input->context;
 	const BOOL           ext = (flags & KBD_FLAGS_EXTENDED) != 0;
 	const BOOL           down = (flags & KBD_FLAGS_RELEASE) == 0;
-	wlog_debug("input: key 0x%02X flags 0x%04X%s%s", code, flags, ext ? " ext" : "",
-	           down ? " down" : " up");
-	ctx->in_keys++;
+	input_seen(ctx);
 
 	/* Pause arrives as E1-prefixed Ctrl followed by a plain Num Lock scancode. macOS
 	 * has no Pause; swallow the pair so it neither presses Ctrl nor flips Num Lock. */
@@ -334,7 +344,7 @@ static BOOL peer_keyboard_event(rdpInput* input, UINT16 flags, UINT8 code)
 static BOOL peer_unicode_keyboard_event(rdpInput* input, UINT16 flags, UINT16 code)
 {
 	macrdp_peer_context* ctx = (macrdp_peer_context*)input->context;
-	ctx->in_unicode++;
+	input_seen(ctx);
 	lctrl_flush(ctx);
 	if (ctx->input && (flags & KBD_FLAGS_RELEASE) == 0)
 		macrdp_input_unicode(ctx->input, code);
@@ -378,18 +388,8 @@ static void pointer_to(macrdp_peer_context* ctx, UINT16 x, UINT16 y)
 static BOOL peer_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 {
 	macrdp_peer_context* ctx = (macrdp_peer_context*)input->context;
-	ctx->in_mouse++;
+	input_seen(ctx);
 	lctrl_flush(ctx); /* Ctrl+click: the held-back Ctrl must land first */
-	/* Drag diagnostics (--log-level debug): every pointer PDU that carries a button
-	 * flag, and every move while a button is held. */
-	if (flags & (PTR_FLAGS_BUTTON1 | PTR_FLAGS_BUTTON2 | PTR_FLAGS_BUTTON3))
-	{
-		ctx->dbg_held = (flags & PTR_FLAGS_DOWN) != 0;
-		wlog_debug("input: ptr 0x%04X at (%u,%u)%s", flags, x, y,
-		           (flags & PTR_FLAGS_DOWN) ? " DOWN" : " up");
-	}
-	else if (ctx->dbg_held)
-		wlog_debug("input: ptr 0x%04X at (%u,%u) [held]", flags, x, y);
 	if (!ctx->input)
 		return TRUE;
 
@@ -491,7 +491,12 @@ static BOOL peer_rel_mouse_event(rdpInput* input, UINT16 flags, INT16 dx, INT16 
 	(void)flags;
 	(void)dx;
 	(void)dy;
-	ctx->in_rel++;
+	if (!ctx->rel_warned)
+	{
+		ctx->rel_warned = TRUE;
+		wlog_warn("input: the client sends relative mouse motion, which macrdp does not "
+		          "support (it advertises none) — ignored");
+	}
 	return TRUE;
 }
 
@@ -1283,17 +1288,6 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 				peer_push_cursor(client, ctx, params->capture);
 		}
 
-		/* Input diagnostics: what the client sent, and whether we can inject it. */
-		const unsigned in_total = ctx->in_keys + ctx->in_unicode + ctx->in_mouse + ctx->in_rel;
-		if (in_total != ctx->in_logged && GetTickCount64() - ctx->in_log_ms >= 3000)
-		{
-			wlog_info("input: from client so far: %u key, %u unicode, %u pointer, %u relative "
-			          "(injector %s)",
-			          ctx->in_keys, ctx->in_unicode, ctx->in_mouse, ctx->in_rel,
-			          ctx->input ? "ready" : "NOT open");
-			ctx->in_logged = in_total;
-			ctx->in_log_ms = GetTickCount64();
-		}
 	}
 
 	wlog_info("peer: disconnecting");
