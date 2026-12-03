@@ -191,6 +191,36 @@ static void run_script(rdpContext* c)
 		macrdp_evtap_check_keys("rdp keys: Shift+A, RCtrl, Win, Up", got, n, e, 10);
 	}
 
+	/* 2b. Num Lock off (client Synchronize) → keypad navigates; Pause (E1 Ctrl + Num
+	 * Lock) is swallowed and must not flip Num Lock; Num Lock back on → digits. Caps
+	 * Lock is sent as it is now, so the Mac's real Caps Lock is left alone. */
+	{
+		const UINT32 caps = (CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) &
+		                     kCGEventFlagMaskAlphaShift)
+		                        ? KBD_SYNC_CAPS_LOCK
+		                        : 0;
+		freerdp_input_send_synchronize_event(in, caps);
+		key(in, 0x2A, FALSE, TRUE);
+		press(in, 0x4B, FALSE); /* Shift + keypad 4 → Shift+Left */
+		key(in, 0x2A, FALSE, FALSE);
+		freerdp_input_send_keyboard_pause_event(in);
+		press(in, 0x4B, FALSE); /* still Left */
+		freerdp_input_send_synchronize_event(in, caps | KBD_SYNC_NUM_LOCK);
+		press(in, 0x4B, FALSE); /* keypad 4 */
+		const macrdp_key_exp e[] = {
+			{ kCGEventFlagsChanged, kVK_Shift, kCGEventFlagMaskShift },
+			{ kCGEventKeyDown, kVK_LeftArrow, kCGEventFlagMaskShift | kCGEventFlagMaskNumericPad },
+			{ kCGEventKeyUp, kVK_LeftArrow, kCGEventFlagMaskShift | kCGEventFlagMaskNumericPad },
+			{ kCGEventFlagsChanged, kVK_Shift, 0 },
+			{ kCGEventKeyDown, kVK_LeftArrow, kCGEventFlagMaskNumericPad },
+			{ kCGEventKeyUp, kVK_LeftArrow, kCGEventFlagMaskNumericPad },
+			{ kCGEventKeyDown, kVK_ANSI_Keypad4, kCGEventFlagMaskNumericPad },
+			{ kCGEventKeyUp, kVK_ANSI_Keypad4, kCGEventFlagMaskNumericPad },
+		};
+		n = collect(c, 8, got);
+		macrdp_evtap_check_keys("rdp keys: Num Lock, Pause", got, n, e, 8);
+	}
+
 	/* 3. Unicode input (soft keyboards/IME): é and a surrogate pair. */
 	{
 		const UINT16 cu[] = { 0x00E9, 0xD83D, 0xDE00 };

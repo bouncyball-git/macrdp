@@ -234,6 +234,19 @@ static BOOL peer_keyboard_event(rdpInput* input, UINT16 flags, UINT8 code)
 	macrdp_peer_context* ctx = (macrdp_peer_context*)input->context;
 	const BOOL           ext = (flags & KBD_FLAGS_EXTENDED) != 0;
 	const BOOL           down = (flags & KBD_FLAGS_RELEASE) == 0;
+	wlog_debug("input: key 0x%02X flags 0x%04X%s%s", code, flags, ext ? " ext" : "",
+	           down ? " down" : " up");
+
+	/* Pause arrives as E1-prefixed Ctrl followed by a plain Num Lock scancode. macOS
+	 * has no Pause; swallow the pair so it neither presses Ctrl nor flips Num Lock. */
+	if (flags & KBD_FLAGS_EXTENDED1)
+	{
+		if (code == 0x1D)
+			ctx->pause_seq = down;
+		return TRUE;
+	}
+	if (code == 0x45 && !ext && ctx->pause_seq)
+		return TRUE;
 
 	/* Track Ctrl/Alt (both sides: the extended flag distinguishes right from left, but
 	 * either counts) so we can spot the view-switch chord. */
@@ -272,6 +285,10 @@ static BOOL peer_unicode_keyboard_event(rdpInput* input, UINT16 flags, UINT16 co
 static BOOL peer_synchronize_event(rdpInput* input, UINT32 flags)
 {
 	macrdp_peer_context* ctx = (macrdp_peer_context*)input->context;
+	wlog_info("input: client lock state: Caps %s, Num %s", (flags & KBD_SYNC_CAPS_LOCK) ? "on" : "off",
+	          (flags & KBD_SYNC_NUM_LOCK) ? "on" : "off");
+	ctx->sync_flags = flags;
+	ctx->sync_seen = TRUE;
 	if (ctx->input)
 		macrdp_input_sync_locks(ctx->input, (flags & KBD_SYNC_CAPS_LOCK) != 0,
 		                        (flags & KBD_SYNC_NUM_LOCK) != 0,
@@ -1026,6 +1043,12 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 				          geom.out_y);
 			ctx->input = macrdp_input_open(&geom);
 			ctx->ptr_known = FALSE;
+			/* The client's Synchronize (lock state) usually arrives before streaming
+			 * starts — replay it into the new injector. */
+			if (ctx->input && ctx->sync_seen)
+				macrdp_input_sync_locks(ctx->input, (ctx->sync_flags & KBD_SYNC_CAPS_LOCK) != 0,
+				                        (ctx->sync_flags & KBD_SYNC_NUM_LOCK) != 0,
+				                        (ctx->sync_flags & KBD_SYNC_SCROLL_LOCK) != 0);
 			/* Cursor shape at the density the client sees: surface px per display pt. */
 			if (geom.out_w > 0)
 				macrdp_capture_set_cursor_scale(params->capture,

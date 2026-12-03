@@ -49,7 +49,9 @@ void macrdp_input_key(macrdp_input* in, int scancode, bool extended, bool down);
  * CGEvent carries the string itself, independent of the keyboard layout. */
 void macrdp_input_unicode(macrdp_input* in, uint32_t codeunit);
 
-/* Align Caps Lock with the client's state (Num/Scroll Lock don't exist on macOS). */
+/* Align with the client's lock state: Caps Lock is set on the Mac; Num Lock is kept
+ * as the client's state (macOS has none) and decides whether the keypad types digits
+ * or navigates; Scroll Lock is ignored. */
 void macrdp_input_sync_locks(macrdp_input* in, bool caps, bool num, bool scroll);
 
 /* x,y: RDP surface coordinates. */

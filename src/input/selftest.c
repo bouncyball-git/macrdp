@@ -161,6 +161,34 @@ int macrdp_input_selftest(const macrdp_input_geometry* g)
 		macrdp_evtap_check_keys("keys: extended (arrow/Home/Del/Enter)", got, n, e, 10);
 	}
 
+	/* 5b. Client Num Lock: off → the keypad navigates (Shift+keypad arrow selects);
+	 * the Num Lock key itself only flips that state. Caps Lock is passed through as
+	 * it is, so the sync doesn't change the Mac's real Caps Lock. */
+	{
+		const bool caps = (CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) &
+		                   kCGEventFlagMaskAlphaShift) != 0;
+		macrdp_input_sync_locks(in, caps, false, false);
+		press(in, 0x4B, false); /* keypad 4 → Left */
+		press(in, 0x4C, false); /* keypad 5 → nothing */
+		macrdp_input_key(in, 0x2A, false, true);
+		press(in, 0x4D, false); /* Shift + keypad 6 → Shift+Right */
+		macrdp_input_key(in, 0x2A, false, false);
+		press(in, 0x45, false); /* Num Lock → on, no event */
+		press(in, 0x4B, false); /* keypad 4 → digit */
+		const macrdp_key_exp e[] = {
+			{ kCGEventKeyDown, kVK_LeftArrow, kCGEventFlagMaskNumericPad },
+			{ kCGEventKeyUp, kVK_LeftArrow, kCGEventFlagMaskNumericPad },
+			{ kCGEventFlagsChanged, kVK_Shift, kCGEventFlagMaskShift },
+			{ kCGEventKeyDown, kVK_RightArrow, kCGEventFlagMaskShift | kCGEventFlagMaskNumericPad },
+			{ kCGEventKeyUp, kVK_RightArrow, kCGEventFlagMaskShift | kCGEventFlagMaskNumericPad },
+			{ kCGEventFlagsChanged, kVK_Shift, 0 },
+			{ kCGEventKeyDown, kVK_ANSI_Keypad4, kCGEventFlagMaskNumericPad },
+			{ kCGEventKeyUp, kVK_ANSI_Keypad4, kCGEventFlagMaskNumericPad },
+		};
+		n = macrdp_evtap_take(8, got);
+		macrdp_evtap_check_keys("keys: Num Lock off/on keypad", got, n, e, 8);
+	}
+
 	/* 6. Autorepeat: a second down without an up is flagged as a repeat. */
 	{
 		macrdp_input_key(in, 0x1E, false, true);

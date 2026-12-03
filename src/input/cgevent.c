@@ -45,6 +45,7 @@ struct macrdp_input
 	int     click_count;
 
 	UniChar high_surrogate; /* pending UTF-16 high half (0 = none) */
+	bool    numlock;        /* the CLIENT's Num Lock (macOS has none): off = keypad navigates */
 };
 
 static long mono_ms(void)
@@ -207,6 +208,29 @@ static uint16_t ext_key(int sc)
 	}
 }
 
+/* Keypad scancodes with Num Lock off (Windows semantics): navigation keys. NO_KEY =
+ * not a keypad navigation key (keep the normal mapping); NO_KEY_NAV_NONE = keypad 5,
+ * which does nothing without Num Lock. */
+#define NO_KEY_NAV_NONE 0xFFFE
+static uint16_t keypad_nav_key(int scancode)
+{
+	switch (scancode)
+	{
+		case 0x47: return kVK_Home;
+		case 0x48: return kVK_UpArrow;
+		case 0x49: return kVK_PageUp;
+		case 0x4B: return kVK_LeftArrow;
+		case 0x4C: return NO_KEY_NAV_NONE;
+		case 0x4D: return kVK_RightArrow;
+		case 0x4F: return kVK_End;
+		case 0x50: return kVK_DownArrow;
+		case 0x51: return kVK_PageDown;
+		case 0x52: return kVK_Help; /* Insert */
+		case 0x53: return kVK_ForwardDelete;
+		default: return NO_KEY;
+	}
+}
+
 /* Apply the modifier layout policy to a resolved key. */
 static uint16_t apply_modmap(uint16_t vk)
 {
@@ -363,6 +387,7 @@ macrdp_input* macrdp_input_open(const macrdp_input_geometry* geom)
 	/* Don't suppress the local mouse/keyboard after each injected event. */
 	CGEventSourceSetLocalEventsSuppressionInterval(in->src, 0.0);
 	CGEventSourceSetUserData(in->src, MACRDP_EVENT_TAG);
+	in->numlock = true; /* until the client's Synchronize says otherwise */
 	in->hid = open_hid_system();
 	if (!in->hid)
 		wlog_warn("input: IOHIDSystem unavailable — Caps Lock sync disabled");
@@ -399,6 +424,25 @@ void macrdp_input_key(macrdp_input* in, int scancode, bool extended, bool down)
 		return;
 	}
 	vk = apply_modmap(vk);
+
+	/* Num Lock is the client's state, not a key macOS knows: toggle it, post nothing.
+	 * With it off, the keypad navigates like on Windows (a PC keyboard's keypad
+	 * arrows send these same scancodes) — otherwise they always type digits and
+	 * Shift+arrow can't select. */
+	if (!extended && scancode == 0x45)
+	{
+		if (down)
+			in->numlock = !in->numlock;
+		return;
+	}
+	if (!extended && !in->numlock)
+	{
+		const uint16_t nav = keypad_nav_key(scancode);
+		if (nav == NO_KEY_NAV_NONE)
+			return; /* keypad 5 without Num Lock does nothing */
+		if (nav != NO_KEY)
+			vk = nav;
+	}
 
 	/* Caps Lock is a lock state on macOS: toggle it through IOHID on press. A posted
 	 * kVK_CapsLock key event does not change the lock. */
@@ -462,9 +506,11 @@ void macrdp_input_unicode(macrdp_input* in, uint32_t cu)
 
 void macrdp_input_sync_locks(macrdp_input* in, bool caps, bool num, bool scroll)
 {
-	(void)num;
 	(void)scroll;
-	if (!in || !in->hid)
+	if (!in)
+		return;
+	in->numlock = num;
+	if (!in->hid)
 		return;
 	bool cur = false;
 	if (IOHIDGetModifierLockState(in->hid, kIOHIDCapsLockState, &cur) == KERN_SUCCESS &&
