@@ -1,6 +1,6 @@
 # macrdp — Implementation Plan
 
-> A port of [wayrdp](../../wayrdp) (Wayland-native RDP server, pure C on
+> A port of [wayrdp](https://github.com/bouncyball-git/wayrdp) (Wayland-native RDP server, pure C on
 > libfreerdp) to **macOS**. Same product, same RDP core, new platform layer.
 > Work phase by phase; each phase has a *Done when* to verify before moving on.
 > When a FreeRDP detail matters, read the real headers in `deps/install/include`

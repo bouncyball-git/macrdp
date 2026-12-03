@@ -8,8 +8,8 @@ Progressive / ClearCodec**, streams over **RDPGFX**, and injects keyboard and
 mouse with **CGEvent**. Any RDP client works — Windows App / mstsc, FreeRDP, the
 mobile clients.
 
-It is a port of [wayrdp](../wayrdp) (the same server for Wayland): the RDP core is
-shared, the platform layer is native macOS. Design and status: [docs/PLAN.md](docs/PLAN.md).
+It is a port of [wayrdp](https://github.com/bouncyball-git/wayrdp) (the same server for
+Wayland): the RDP core is shared, the platform layer is native macOS.
 
 > Status: **v0.1 — early.** Builds; display listing, capture and the self-tests
 > verified. Streaming to clients, input and clipboard/audio still to be verified
