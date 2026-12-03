@@ -86,4 +86,5 @@ Diagnostics (debug builds): `--capture-test` (grab frames → `capture-test.ppm`
 
 ## License
 
-Apache-2.0 (compatible with libfreerdp).
+GPL-3.0-or-later — see [LICENSE](LICENSE). libfreerdp (Apache-2.0) and FFmpeg
+(LGPL/GPL) are compatible with it.
