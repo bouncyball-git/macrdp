@@ -25,7 +25,11 @@ typedef struct
 	int64_t      button;
 	int64_t      repeat;
 	int64_t      dy, dx;
+	int          sys_key; /* NSSystemDefined media key: NX_KEYTYPE_*, else -1 */
+	bool         sys_down;
 } macrdp_evrec;
+
+#define MACRDP_EVTAP_SYSDEFINED ((CGEventType)14) /* NX_SYSDEFINED */
 
 /* Modifier bits worth asserting on (Caps Lock and the device-dependent low bits are
  * environment; Fn is added by the system for some keys). */

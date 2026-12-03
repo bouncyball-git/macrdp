@@ -27,15 +27,22 @@ typedef struct
  * Ctrl and Command swapped so a PC user's Ctrl+C/V/Z behaves as on Windows. */
 typedef enum
 {
-	MACRDP_MODMAP_DEFAULT,
-	MACRDP_MODMAP_CTRL_CMD,
+	MACRDP_MODMAP_AUTO,     /* per client: CTRL_CMD for PC clients, DEFAULT for Apple ones */
+	MACRDP_MODMAP_DEFAULT,  /* positional */
+	MACRDP_MODMAP_CTRL_CMD, /* Ctrl⇄Command swapped */
 } macrdp_modmap;
 
-/* Parse "default" / "ctrl-cmd" (anything else → DEFAULT). */
+/* Parse "auto" / "default" (or "positional") / "ctrl-cmd" (or "swap"); NULL, "" and
+ * anything else → AUTO. */
 macrdp_modmap macrdp_modmap_from_string(const char* s);
 
-/* Process-wide modifier layout (set once at startup, before any input opens). */
-void macrdp_input_set_modmap(macrdp_modmap m);
+/* Configured layout (set once at startup; may be AUTO). */
+void          macrdp_input_set_modmap(macrdp_modmap m);
+macrdp_modmap macrdp_input_get_modmap(void);
+
+/* Effective layout of one injector (AUTO is resolved by the caller from the client
+ * OS; passing AUTO means DEFAULT). Open uses the configured one, AUTO → DEFAULT. */
+void macrdp_input_use_modmap(macrdp_input* in, macrdp_modmap m);
 
 /* Returns NULL if the process lacks the Accessibility permission (a system prompt
  * is raised once) or the geometry is invalid. */
@@ -60,6 +67,10 @@ void macrdp_input_motion(macrdp_input* in, int x, int y);
 /* button: 1=left 2=middle 3=right 4/5=wheel up/down 6/7=hwheel 8/9=X1/X2.
  * Wheel "buttons" emit one notch on down and ignore up. */
 void macrdp_input_button(macrdp_input* in, int button, bool down);
+
+/* Release every key still held (modifiers included; Caps Lock state untouched) —
+ * for a client focus change (Synchronize), where its releases were never sent. */
+void macrdp_input_release_keys(macrdp_input* in);
 
 void macrdp_input_close(macrdp_input* in);
 

@@ -74,9 +74,26 @@ uinput ABS-range desktop clamp.
 
 ### Modifier policy
 
-Default is positional: Ctrl→Control, Alt→Option, Win→Command. This is right for
-Mac clients (Windows App on Mac sends Cmd as Win). `--modifiers ctrl-cmd`
-swaps Ctrl⇄Command so a PC user's Ctrl+C/V/Z just works.
+Default is `auto`, chosen per connection from the client's OS type (General
+capability set): Apple clients (Windows App on Mac sends Cmd as Win) get the
+positional layout Ctrl→Control, Alt→Option, Win→Command; every other client gets
+Ctrl⇄Command swapped so a PC user's Ctrl+C/V/Z just works. `--modifiers default`
+or `ctrl-cmd` forces one layout for all clients.
+
+Keyboard details (all covered by `--input-test` and the loopback probe):
+- AltGr arrives from Windows as left Ctrl + right Alt; the Ctrl is held back
+  ~50 ms and dropped if Right Alt follows, so AltGr is Option alone.
+- The client's Num Lock (from Synchronize, then the Num Lock key) decides digits
+  vs navigation on the keypad; Caps Lock is set on the Mac via IOHID.
+- A Synchronize (client regained focus) releases every held key first, so a
+  modifier released while the client was unfocused can't stay stuck.
+- Media keys (volume, mute, play/pause, next/previous) are posted as
+  NSSystemDefined events, like the Mac keyboard driver; Menu → ContextualMenu,
+  Print Screen/SysRq → F13, Ctrl+Break → F15; Pause, power and browser keys are
+  dropped.
+- FreeRDP drops a Synchronize received before the connection is ACTIVE, but
+  Windows clients send theirs during finalization;
+  `patches/freerdp/0001-accept-sync-event-during-finalization.patch` fixes that.
 
 ## 5. Permissions (TCC)
 

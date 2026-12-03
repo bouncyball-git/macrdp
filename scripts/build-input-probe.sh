@@ -11,8 +11,9 @@ mkdir -p "$ROOT/build/test"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=13.0 \
 	-I"$ROOT/src/input" $(pkg-config --cflags freerdp-client3 freerdp3 winpr3) \
 	"$ROOT/tests/rdp_input_probe.c" "$ROOT/src/input/evtap.c" \
+	-fobjc-arc "$ROOT/src/input/syskeys.m" \
 	-o "$ROOT/build/test/rdp-input-probe" \
 	$(pkg-config --libs freerdp-client3 freerdp3 winpr3) \
-	-Wl,-rpath,"$ROOT/deps/client/lib" -framework ApplicationServices -framework Carbon \
+	-Wl,-rpath,"$ROOT/deps/client/lib" -framework ApplicationServices -framework Carbon -framework AppKit \
 	2> >(grep -v 'was built for newer' >&2)
 echo "==> $ROOT/build/test/rdp-input-probe"

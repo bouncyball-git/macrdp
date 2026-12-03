@@ -1,0 +1,41 @@
+Accept the client Synchronize (lock state) during connection finalization.
+
+Windows clients send the TS_SYNC_EVENT with their Caps/Num/Scroll Lock state
+while the server is still in CONNECTION_STATE_FINALIZATION_*; FreeRDP only
+delivered it once ACTIVE and silently dropped it before, so the server never
+learned the client lock state (macrdp: keypad digits vs navigation, Caps Lock).
+Applied by scripts/build-freerdp.sh.
+
+diff --git a/libfreerdp/core/fastpath.c b/libfreerdp/core/fastpath.c
+index a7c12af..9a711f6 100644
+--- a/libfreerdp/core/fastpath.c
++++ b/libfreerdp/core/fastpath.c
+@@ -898,8 +898,8 @@ static BOOL fastpath_recv_input_event_sync(rdpFastPath* fastpath, WINPR_ATTR_UNU
+ 
+ 	rdpInput* input = fastpath->rdp->input;
+ 
+-	/* only pass input if we are actually connected */
+-	if (!rdp_has_reached_state(input->context->rdp, CONNECTION_STATE_ACTIVE))
++	/* Accept the lock-state Synchronize from finalization on — see input.c. */
++	if (!rdp_has_reached_state(input->context->rdp, CONNECTION_STATE_FINALIZATION_SYNC))
+ 		return TRUE;
+ 	return IFCALLRESULT(TRUE, input->SynchronizeEvent, input, eventFlags);
+ }
+diff --git a/libfreerdp/core/input.c b/libfreerdp/core/input.c
+index a331d9f..adca0ee 100644
+--- a/libfreerdp/core/input.c
++++ b/libfreerdp/core/input.c
+@@ -708,8 +708,11 @@ static BOOL input_recv_sync_event(rdpInput* input, wStream* s)
+ 	Stream_Seek(s, 2);                  /* pad2Octets (2 bytes) */
+ 	Stream_Read_UINT32(s, toggleFlags); /* toggleFlags (4 bytes) */
+ 
+-	/* only pass input if we are actually connected */
+-	if (!rdp_has_reached_state(input->context->rdp, CONNECTION_STATE_ACTIVE))
++	/* The lock-state Synchronize is sent by Windows clients during connection
++	 * finalization, before the server reaches ACTIVE; dropping it there loses the
++	 * client's Caps/Num Lock state for the whole session. Accept it once
++	 * finalization has started (the server's input callbacks are set by then). */
++	if (!rdp_has_reached_state(input->context->rdp, CONNECTION_STATE_FINALIZATION_SYNC))
+ 		return TRUE;
+ 	return IFCALLRESULT(TRUE, input->SynchronizeEvent, input, toggleFlags);
+ }

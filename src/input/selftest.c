@@ -18,6 +18,9 @@
 #include "../log.h"
 #include "evtap.h"
 #include "input.h"
+#include "syskeys.h"
+
+#include <IOKit/hidsystem/ev_keymap.h>
 
 static void press(macrdp_input* in, int sc, bool ext)
 {
@@ -58,6 +61,7 @@ int macrdp_input_selftest(const macrdp_input_geometry* g)
 	macrdp_input* in = macrdp_input_open(g);
 	if (!in)
 		return 1;
+	macrdp_input_use_modmap(in, MACRDP_MODMAP_DEFAULT); /* whatever the config says */
 
 	if (!macrdp_evtap_start())
 	{
@@ -123,11 +127,11 @@ int macrdp_input_selftest(const macrdp_input_geometry* g)
 
 	/* 4. --modifiers ctrl-cmd: Ctrl+C arrives as Cmd+C. */
 	{
-		macrdp_input_set_modmap(MACRDP_MODMAP_CTRL_CMD);
+		macrdp_input_use_modmap(in, MACRDP_MODMAP_CTRL_CMD);
 		macrdp_input_key(in, 0x1D, false, true);
 		press(in, 0x2E, false);
 		macrdp_input_key(in, 0x1D, false, false);
-		macrdp_input_set_modmap(MACRDP_MODMAP_DEFAULT);
+		macrdp_input_use_modmap(in, MACRDP_MODMAP_DEFAULT);
 		const macrdp_key_exp e[] = {
 			{ kCGEventFlagsChanged, kVK_Command, kCGEventFlagMaskCommand },
 			{ kCGEventKeyDown, kVK_ANSI_C, kCGEventFlagMaskCommand },
@@ -187,6 +191,128 @@ int macrdp_input_selftest(const macrdp_input_geometry* g)
 		};
 		n = macrdp_evtap_take(8, got);
 		macrdp_evtap_check_keys("keys: Num Lock off/on keypad", got, n, e, 8);
+	}
+
+	/* 5c. Every scancode a PC keyboard (101/102/104/105/106/107-key, JIS, Korean)
+	 * sends produces exactly one clean press/release pair: same key code down and up,
+	 * no modifier left behind. Caps Lock (would flip the real lock) and Num Lock
+	 * (client state, tested above) are covered separately; media keys below. */
+	{
+		const bool caps = (CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) &
+		                   kCGEventFlagMaskAlphaShift) != 0;
+		macrdp_input_sync_locks(in, caps, true, false); /* keypad types digits */
+		static const uint16_t keys[] = { /* 0xE0xx = E0-prefixed */
+			/* main block, F1-F12, keypad (Num Lock on), ISO, F13-F20, JIS, Korean */
+			0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+			0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
+			0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+			0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20,
+			0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28,
+			0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x30,
+			0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
+			0x39, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41,
+			0x42, 0x43, 0x44, 0x46, 0x47, 0x48, 0x49, 0x4A,
+			0x4B, 0x4C, 0x4D, 0x4E, 0x4F, 0x50, 0x51, 0x52,
+			0x53, 0x54, 0x56, 0x57, 0x58, 0x59, 0x64, 0x65,
+			0x66, 0x67, 0x68, 0x69, 0x6A, 0x6B, 0x70, 0x71,
+			0x72, 0x73, 0x79, 0x7B, 0x7D, 0x7E,
+			/* E0: keypad Enter/divide, right Ctrl/Alt, Print Screen, Ctrl+Break,
+			 * navigation block, arrows, Win, Menu */
+			0xE01C, 0xE01D, 0xE035, 0xE037, 0xE038, 0xE046,
+			0xE047, 0xE048, 0xE049, 0xE04B, 0xE04D, 0xE04F,
+			0xE050, 0xE051, 0xE052, 0xE053, 0xE05B, 0xE05C,
+			0xE05D,
+		};
+		const int nk = (int)(sizeof(keys) / sizeof(keys[0]));
+		int       bad = 0;
+		char      why[256] = "";
+		for (int i0 = 0; i0 < nk; i0 += MACRDP_EVTAP_MAX / 2)
+		{
+			const int i1 = i0 + MACRDP_EVTAP_MAX / 2 < nk ? i0 + MACRDP_EVTAP_MAX / 2 : nk;
+			for (int i = i0; i < i1; i++)
+				press(in, keys[i] & 0xFF, keys[i] >> 8);
+			n = macrdp_evtap_take(2 * (i1 - i0), got);
+			for (int i = i0; i < i1; i++)
+			{
+				const int           k = 2 * (i - i0);
+				const macrdp_evrec* d = k < n ? &got[k] : NULL;
+				const macrdp_evrec* u = k + 1 < n ? &got[k + 1] : NULL;
+				const CGEventFlags  dm = d ? d->flags & MACRDP_EVTAP_MODS & ~kCGEventFlagMaskNumericPad : 0;
+				const CGEventFlags  um = u ? u->flags & MACRDP_EVTAP_MODS & ~kCGEventFlagMaskNumericPad : 0;
+				const bool          isflag = d && d->type == kCGEventFlagsChanged;
+				const bool ok = d && u && d->keycode == u->keycode &&
+				                (isflag ? (u->type == kCGEventFlagsChanged && dm != 0 && um == 0)
+				                        : (d->type == kCGEventKeyDown && u->type == kCGEventKeyUp &&
+				                           dm == 0 && um == 0));
+				if (!ok && bad++ < 4)
+					snprintf(why + strlen(why), sizeof(why) - strlen(why), "%s%s0x%02X ",
+					         bad > 1 ? "" : "bad: ", (keys[i] >> 8) ? "E0 " : "", keys[i] & 0xFF);
+			}
+			if (n != 2 * (i1 - i0) && bad++ < 4)
+				snprintf(why + strlen(why), sizeof(why) - strlen(why), "[%d events for %d keys] ",
+				         n, i1 - i0);
+		}
+		char name[96];
+		snprintf(name, sizeof(name), "keys: all %d PC scancodes press+release cleanly", nk);
+		macrdp_evtap_result(bad == 0, name, why);
+	}
+
+	/* 5d. Keys whose macOS counterpart is a convention, checked by key code. */
+	{
+		press(in, 0x5D, true); /* Menu */
+		press(in, 0x37, true); /* Print Screen */
+		press(in, 0x46, true); /* Ctrl+Break */
+		press(in, 0x56, false); /* ISO \| */
+		const macrdp_key_exp e[] = {
+			{ kCGEventKeyDown, kVK_ContextualMenu, 0 }, { kCGEventKeyUp, kVK_ContextualMenu, 0 },
+			{ kCGEventKeyDown, kVK_F13, 0 },            { kCGEventKeyUp, kVK_F13, 0 },
+			{ kCGEventKeyDown, kVK_F15, 0 },            { kCGEventKeyUp, kVK_F15, 0 },
+			{ kCGEventKeyDown, kVK_ISO_Section, 0 },    { kCGEventKeyUp, kVK_ISO_Section, 0 },
+		};
+		n = macrdp_evtap_take(8, got);
+		macrdp_evtap_check_keys("keys: Menu/PrtSc/Break/ISO", got, n, e, 8);
+	}
+
+	/* 5e. Keys with no Mac meaning (power, browser) and fake shifts post nothing. */
+	{
+		press(in, 0x5E, true);
+		press(in, 0x6A, true);
+		press(in, 0x2A, true);
+		n = macrdp_evtap_take(1, got);
+		macrdp_evtap_result(n == 0, "keys: power/browser/fake-shift ignored", "events were posted");
+	}
+
+	/* 5f. Media keys are NSSystemDefined events (what changes the volume), not key
+	 * codes; a release without a press is dropped. Up then down: net no change even
+	 * if the tap missed them. */
+	{
+		press(in, 0x30, true); /* Volume Up */
+		press(in, 0x2E, true); /* Volume Down */
+		macrdp_input_key(in, 0x20, true, false); /* stray Mute release */
+		n = macrdp_evtap_take(4, got);
+		const int want[4] = { NX_KEYTYPE_SOUND_UP, NX_KEYTYPE_SOUND_UP, NX_KEYTYPE_SOUND_DOWN,
+			                  NX_KEYTYPE_SOUND_DOWN };
+		bool      ok = n == 4;
+		for (int i = 0; ok && i < 4; i++)
+			ok = got[i].type == MACRDP_EVTAP_SYSDEFINED && got[i].sys_key == want[i] &&
+			     got[i].sys_down == (i % 2 == 0);
+		char why[96];
+		snprintf(why, sizeof(why), "%d events, first %s key %d", n,
+		         n ? macrdp_evtap_type_name(got[0].type) : "-", n ? got[0].sys_key : -1);
+		macrdp_evtap_result(ok, "keys: media keys (volume) as system events", why);
+	}
+
+	/* 5g. release_keys (client regained focus): held modifiers come back up. */
+	{
+		macrdp_input_key(in, 0x2A, false, true);
+		macrdp_input_key(in, 0x5B, true, true);
+		macrdp_evtap_take(2, got);
+		macrdp_input_release_keys(in);
+		n = macrdp_evtap_take(2, got);
+		const CGEventFlags left = n == 2 ? got[1].flags & MACRDP_EVTAP_MODS : ~0ull;
+		macrdp_evtap_result(n == 2 && got[0].type == kCGEventFlagsChanged &&
+		                        got[1].type == kCGEventFlagsChanged && left == 0,
+		                    "keys: release_keys lifts held Shift+Cmd", "modifiers still set");
 	}
 
 	/* 6. Autorepeat: a second down without an up is flagged as a repeat. */

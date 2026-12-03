@@ -81,6 +81,7 @@ add_executable(macrdp
 	src/input/pointer.c
 	src/input/selftest.c
 	src/input/evtap.c
+	src/input/syskeys.m
 	src/encode/encoder.c
 	src/encode/progressive.c
 	src/encode/h264.c
@@ -94,6 +95,7 @@ add_executable(macrdp
 
 set_source_files_properties(
 	src/display.m src/capture/sck.m src/clipboard/pboard.m src/audio/sysaudio.m
+	src/input/syskeys.m
 	PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 
 find_library(PAM_LIBRARY pam REQUIRED)

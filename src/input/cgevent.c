@@ -2,6 +2,7 @@
 #include <Carbon/Carbon.h> /* kVK_* virtual key codes */
 #include <IOKit/hidsystem/IOHIDLib.h>
 #include <IOKit/hidsystem/IOHIDParameter.h>
+#include <IOKit/hidsystem/ev_keymap.h> /* NX_KEYTYPE_* media keys */
 
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,7 @@
 #include "../log.h"
 #include "input.h"
 #include "pointer.h"
+#include "syskeys.h"
 
 /* CGEvent input backend (docs/PLAN.md §4, Phase 4). Events go into the HID event
  * tap — the same point real hardware enters — so every app, the Dock and the
@@ -25,7 +27,7 @@
 #define MACRDP_DOUBLE_CLICK_MS 500    /* macOS default double-click interval */
 #define MACRDP_DOUBLE_CLICK_DIST 4.0  /* points */
 
-static macrdp_modmap g_modmap = MACRDP_MODMAP_DEFAULT;
+static macrdp_modmap g_modmap = MACRDP_MODMAP_AUTO;
 
 struct macrdp_input
 {
@@ -46,6 +48,10 @@ struct macrdp_input
 
 	UniChar high_surrogate; /* pending UTF-16 high half (0 = none) */
 	bool    numlock;        /* the CLIENT's Num Lock (macOS has none): off = keypad navigates */
+
+	macrdp_modmap modmap;     /* effective layout (never AUTO) */
+	uint8_t       media_down; /* bit per held media key (see media_key) */
+	uint8_t       unmapped_logged[32]; /* bit per scancode (base 0-127, ext 128-255) */
 };
 
 static long mono_ms(void)
@@ -59,12 +65,25 @@ macrdp_modmap macrdp_modmap_from_string(const char* s)
 {
 	if (s && (strcmp(s, "ctrl-cmd") == 0 || strcmp(s, "swap") == 0))
 		return MACRDP_MODMAP_CTRL_CMD;
-	return MACRDP_MODMAP_DEFAULT;
+	if (s && (strcmp(s, "default") == 0 || strcmp(s, "positional") == 0))
+		return MACRDP_MODMAP_DEFAULT;
+	return MACRDP_MODMAP_AUTO; /* unset, "auto", or unknown */
 }
 
 void macrdp_input_set_modmap(macrdp_modmap m)
 {
 	g_modmap = m;
+}
+
+macrdp_modmap macrdp_input_get_modmap(void)
+{
+	return g_modmap;
+}
+
+void macrdp_input_use_modmap(macrdp_input* in, macrdp_modmap m)
+{
+	if (in)
+		in->modmap = (m == MACRDP_MODMAP_CTRL_CMD) ? MACRDP_MODMAP_CTRL_CMD : MACRDP_MODMAP_DEFAULT;
 }
 
 /* ---- scancode → virtual key ---- */
@@ -157,6 +176,7 @@ static uint16_t base_key(int sc)
 		case 0x51: return kVK_ANSI_Keypad3;
 		case 0x52: return kVK_ANSI_Keypad0;
 		case 0x53: return kVK_ANSI_KeypadDecimal;
+		case 0x54: return kVK_F13; /* SysRq (Alt+Print Screen) — Print Screen's key */
 		case 0x56: return kVK_ISO_Section; /* ISO key left of Z */
 		case 0x57: return kVK_F11;
 		case 0x58: return kVK_F12;
@@ -170,6 +190,8 @@ static uint16_t base_key(int sc)
 		case 0x6A: return kVK_F19;
 		case 0x6B: return kVK_F20;
 		case 0x70: return kVK_JIS_Kana;
+		case 0x71: return kVK_JIS_Eisu; /* Korean Hanja → LANG2 */
+		case 0x72: return kVK_JIS_Kana; /* Korean Hangul → LANG1 */
 		case 0x73: return kVK_JIS_Underscore; /* JIS Ro */
 		case 0x79: return kVK_JIS_Kana;       /* Henkan */
 		case 0x7B: return kVK_JIS_Eisu;       /* Muhenkan */
@@ -186,11 +208,12 @@ static uint16_t ext_key(int sc)
 	{
 		case 0x1C: return kVK_ANSI_KeypadEnter;
 		case 0x1D: return kVK_RightControl;
-		case 0x20: return kVK_Mute;
-		case 0x2E: return kVK_VolumeDown;
-		case 0x30: return kVK_VolumeUp;
 		case 0x35: return kVK_ANSI_KeypadDivide;
 		case 0x37: return kVK_F13; /* Print Screen (macOS convention) */
+		case 0x46: return kVK_F15; /* Ctrl+Break (Pause's key, macOS convention) */
+		case 0x5D: return kVK_ContextualMenu; /* Menu / Apps key */
+		case 0x71: return kVK_JIS_Eisu;       /* Hanja (some clients send it E0) */
+		case 0x72: return kVK_JIS_Kana;       /* Hangul */
 		case 0x38: return kVK_RightOption;
 		case 0x47: return kVK_Home;
 		case 0x48: return kVK_UpArrow;
@@ -231,10 +254,54 @@ static uint16_t keypad_nav_key(int scancode)
 	}
 }
 
-/* Apply the modifier layout policy to a resolved key. */
-static uint16_t apply_modmap(uint16_t vk)
+/* Media keys (E0-prefixed scancode → NX_KEYTYPE_*). */
+static const struct
 {
-	if (g_modmap != MACRDP_MODMAP_CTRL_CMD)
+	int sc, nx;
+} MEDIA_KEYS[] = {
+	{ 0x20, NX_KEYTYPE_MUTE }, { 0x2E, NX_KEYTYPE_SOUND_DOWN }, { 0x30, NX_KEYTYPE_SOUND_UP },
+	{ 0x22, NX_KEYTYPE_PLAY }, /* Play/Pause */
+	{ 0x19, NX_KEYTYPE_NEXT }, { 0x10, NX_KEYTYPE_PREVIOUS },
+};
+
+/* Index into MEDIA_KEYS (also the bit in media_down), -1 if not a media key. */
+static int media_key(int sc)
+{
+	for (int i = 0; i < (int)(sizeof(MEDIA_KEYS) / sizeof(MEDIA_KEYS[0])); i++)
+		if (MEDIA_KEYS[i].sc == sc)
+			return i;
+	return -1;
+}
+
+/* E0-prefixed keys deliberately not forwarded (nonzero = say why once). */
+static const char* ignored_ext_key(int sc)
+{
+	switch (sc)
+	{
+		case 0x2A:
+		case 0x36: return ""; /* Windows "fake shift" around navigation keys — silent */
+		case 0x5E:
+		case 0x5F:
+		case 0x63: return "power/sleep/wake keys are not forwarded";
+		case 0x24:
+		case 0x32:
+		case 0x65:
+		case 0x66:
+		case 0x67:
+		case 0x68:
+		case 0x69:
+		case 0x6A:
+		case 0x6B:
+		case 0x6C:
+		case 0x6D: return "browser/launch keys have no macOS equivalent";
+		default: return NULL;
+	}
+}
+
+/* Apply the modifier layout policy to a resolved key. */
+static uint16_t apply_modmap(const struct macrdp_input* in, uint16_t vk)
+{
+	if (in->modmap != MACRDP_MODMAP_CTRL_CMD)
 		return vk;
 	switch (vk)
 	{
@@ -398,8 +465,8 @@ macrdp_input* macrdp_input_open(const macrdp_input_geometry* geom)
 		CFRelease(cur);
 	recompute_flags(in);
 
-	wlog_info("input: CGEvent injection ready (modifiers: %s)",
-	          g_modmap == MACRDP_MODMAP_CTRL_CMD ? "Ctrl⇄Cmd swapped" : "positional");
+	in->modmap = g_modmap == MACRDP_MODMAP_CTRL_CMD ? MACRDP_MODMAP_CTRL_CMD : MACRDP_MODMAP_DEFAULT;
+	wlog_info("input: CGEvent injection ready");
 	return in;
 }
 
@@ -417,13 +484,36 @@ void macrdp_input_key(macrdp_input* in, int scancode, bool extended, bool down)
 {
 	if (!in)
 		return;
+	if (extended)
+	{
+		const int mi = media_key(scancode);
+		if (mi >= 0)
+		{
+			/* Track the press so a stray release isn't posted on its own. */
+			const uint8_t bit = (uint8_t)(1u << mi);
+			if (down || (in->media_down & bit))
+				macrdp_post_system_key(MEDIA_KEYS[mi].nx, down, MACRDP_EVENT_TAG);
+			in->media_down = down ? (uint8_t)(in->media_down | bit) : (uint8_t)(in->media_down & ~bit);
+			return;
+		}
+	}
 	uint16_t vk = extended ? ext_key(scancode) : base_key(scancode);
 	if (vk == NO_KEY)
 	{
-		wlog_debug("input: unmapped scancode %s0x%02X", extended ? "E0 " : "", scancode);
+		const int idx = (extended ? 128 : 0) + (scancode & 0x7F);
+		if (!(in->unmapped_logged[idx / 8] & (1u << (idx % 8))))
+		{
+			in->unmapped_logged[idx / 8] |= (uint8_t)(1u << (idx % 8));
+			const char* why = extended ? ignored_ext_key(scancode) : NULL;
+			if (!why)
+				wlog_info("input: scancode %s0x%02X has no macOS key — ignored",
+				          extended ? "E0 " : "", scancode);
+			else if (*why)
+				wlog_info("input: scancode E0 0x%02X ignored (%s)", scancode, why);
+		}
 		return;
 	}
-	vk = apply_modmap(vk);
+	vk = apply_modmap(in, vk);
 
 	/* Num Lock is the client's state, not a key macOS knows: toggle it, post nothing.
 	 * With it off, the keypad navigates like on Windows (a PC keyboard's keypad
@@ -652,6 +742,24 @@ void macrdp_input_button(macrdp_input* in, int button, bool down)
 	post(ev);
 }
 
+void macrdp_input_release_keys(macrdp_input* in)
+{
+	if (!in)
+		return;
+	for (int vk = 0; vk < 128; vk++)
+	{
+		if (!in->keydown[vk] || vk == kVK_CapsLock)
+			continue;
+		in->keydown[vk] = 0;
+		recompute_flags(in);
+		post_key(in, (uint16_t)vk, false, false);
+	}
+	for (int i = 0; i < (int)(sizeof(MEDIA_KEYS) / sizeof(MEDIA_KEYS[0])); i++)
+		if (in->media_down & (1u << i))
+			macrdp_post_system_key(MEDIA_KEYS[i].nx, false, MACRDP_EVENT_TAG);
+	in->media_down = 0;
+}
+
 void macrdp_input_close(macrdp_input* in)
 {
 	if (!in)
@@ -668,14 +776,7 @@ void macrdp_input_close(macrdp_input* in)
 		post(CGEventCreateMouseEvent(in->src, t, in->pos, (CGMouseButton)b));
 	}
 	in->buttons = 0;
-	for (int vk = 0; vk < 128; vk++)
-	{
-		if (!in->keydown[vk] || vk == kVK_CapsLock)
-			continue;
-		in->keydown[vk] = 0;
-		recompute_flags(in);
-		post_key(in, (uint16_t)vk, false, false);
-	}
+	macrdp_input_release_keys(in);
 	if (in->hid)
 		IOServiceClose(in->hid);
 	if (in->src)

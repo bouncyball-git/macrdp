@@ -5,6 +5,7 @@
 #include <time.h>
 
 #include "evtap.h"
+#include "syskeys.h"
 #include "input.h"
 
 
@@ -51,6 +52,9 @@ static CGEventRef tap_cb(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
 		r->repeat = CGEventGetIntegerValueField(ev, kCGKeyboardEventAutorepeat);
 		r->dy = CGEventGetIntegerValueField(ev, kCGScrollWheelEventDeltaAxis1);
 		r->dx = CGEventGetIntegerValueField(ev, kCGScrollWheelEventDeltaAxis2);
+		r->sys_key = -1;
+		if (type == MACRDP_EVTAP_SYSDEFINED && !macrdp_decode_system_key(ev, &r->sys_key, &r->sys_down))
+			r->sys_key = -1;
 	}
 	else
 		R.dropped++;
@@ -68,7 +72,8 @@ static void* tap_thread(void* arg)
 	    CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventRightMouseUp) |
 	    CGEventMaskBit(kCGEventOtherMouseDown) | CGEventMaskBit(kCGEventOtherMouseUp) |
 	    CGEventMaskBit(kCGEventLeftMouseDragged) | CGEventMaskBit(kCGEventRightMouseDragged) |
-	    CGEventMaskBit(kCGEventOtherMouseDragged) | CGEventMaskBit(kCGEventScrollWheel);
+	    CGEventMaskBit(kCGEventOtherMouseDragged) | CGEventMaskBit(kCGEventScrollWheel) |
+	    CGEventMaskBit(MACRDP_EVTAP_SYSDEFINED);
 	CFMachPortRef tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap,
 	                                     kCGEventTapOptionDefault, mask, tap_cb, NULL);
 	CFRunLoopSourceRef src = tap ? CFMachPortCreateRunLoopSource(NULL, tap, 0) : NULL;
@@ -142,6 +147,7 @@ const char* macrdp_evtap_type_name(CGEventType t)
 		case kCGEventRightMouseDragged: return "rightDragged";
 		case kCGEventOtherMouseDragged: return "otherDragged";
 		case kCGEventScrollWheel: return "scroll";
+		case MACRDP_EVTAP_SYSDEFINED: return "systemDefined";
 		default: return "?";
 	}
 }

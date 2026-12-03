@@ -41,6 +41,10 @@ static BOOL probe_desktop_resize(rdpContext* context)
 static BOOL probe_pre_connect(freerdp* instance)
 {
 	rdpContext* c = instance->context;
+	/* Look like the Windows mstsc this server is mostly used from: the server's
+	 * "auto" modifier layout then swaps Ctrl⇄Cmd. */
+	if (!freerdp_settings_set_uint32(c->settings, FreeRDP_OsMajorType, OSMAJORTYPE_WINDOWS))
+		return FALSE;
 	return PubSub_SubscribeChannelConnected(c->pubSub, freerdp_client_OnChannelConnectedEventHandler) >= 0 &&
 	       PubSub_SubscribeChannelDisconnected(c->pubSub, freerdp_client_OnChannelDisconnectedEventHandler) >= 0;
 }
@@ -167,7 +171,8 @@ static void run_script(rdpContext* c)
 		macrdp_evtap_check_keys("rdp keys: 'mac'", got, n, e, 6);
 	}
 
-	/* 2. Shift chord; extended flag → right Ctrl, Win → Command, arrow. */
+	/* 2. Shift chord; extended flag → right Ctrl, arrow. Windows client, so (auto
+	 * layout) Ctrl → Command and Win → Control. */
 	{
 		key(in, 0x2A, FALSE, TRUE);
 		press(in, 0x1E, FALSE);
@@ -180,15 +185,92 @@ static void run_script(rdpContext* c)
 			{ kCGEventKeyDown, kVK_ANSI_A, kCGEventFlagMaskShift },
 			{ kCGEventKeyUp, kVK_ANSI_A, kCGEventFlagMaskShift },
 			{ kCGEventFlagsChanged, kVK_Shift, 0 },
-			{ kCGEventFlagsChanged, kVK_RightControl, kCGEventFlagMaskControl },
-			{ kCGEventFlagsChanged, kVK_RightControl, 0 },
-			{ kCGEventFlagsChanged, kVK_Command, kCGEventFlagMaskCommand },
-			{ kCGEventFlagsChanged, kVK_Command, 0 },
+			{ kCGEventFlagsChanged, kVK_RightCommand, kCGEventFlagMaskCommand },
+			{ kCGEventFlagsChanged, kVK_RightCommand, 0 },
+			{ kCGEventFlagsChanged, kVK_Control, kCGEventFlagMaskControl },
+			{ kCGEventFlagsChanged, kVK_Control, 0 },
 			{ kCGEventKeyDown, kVK_UpArrow, kCGEventFlagMaskNumericPad },
 			{ kCGEventKeyUp, kVK_UpArrow, kCGEventFlagMaskNumericPad },
 		};
 		n = collect(c, 10, got);
-		macrdp_evtap_check_keys("rdp keys: Shift+A, RCtrl, Win, Up", got, n, e, 10);
+		macrdp_evtap_check_keys("rdp keys: Shift+A, RCtrl→Cmd, Win→Ctrl, Up", got, n, e, 10);
+	}
+
+	/* 2a. AltGr: Windows sends it as left Ctrl + right Alt. On a Mac that must be
+	 * Option alone (AltGr+Q = '@' on a German layout ↔ Option+Q), never Ctrl+Option. */
+	{
+		key(in, 0x1D, FALSE, TRUE);
+		key(in, 0x38, TRUE, TRUE);
+		key(in, 0x1D, FALSE, TRUE); /* autorepeat of the fake Ctrl */
+		press(in, 0x10, FALSE);
+		key(in, 0x1D, FALSE, FALSE);
+		key(in, 0x38, TRUE, FALSE);
+		const macrdp_key_exp e[] = {
+			{ kCGEventFlagsChanged, kVK_RightOption, kCGEventFlagMaskAlternate },
+			{ kCGEventKeyDown, kVK_ANSI_Q, kCGEventFlagMaskAlternate },
+			{ kCGEventKeyUp, kVK_ANSI_Q, kCGEventFlagMaskAlternate },
+			{ kCGEventFlagsChanged, kVK_RightOption, 0 },
+		};
+		n = collect(c, 4, got);
+		macrdp_evtap_check_keys("rdp keys: AltGr+Q → Option+Q (no Ctrl)", got, n, e, 4);
+	}
+
+	/* 2b'. Real left Ctrl: as a chord (Ctrl+C → Cmd+C), and alone (sent after the
+	 * short hold-back), so neither is lost to the AltGr detection. */
+	{
+		key(in, 0x1D, FALSE, TRUE);
+		press(in, 0x2E, FALSE);
+		key(in, 0x1D, FALSE, FALSE);
+		key(in, 0x1D, FALSE, TRUE);
+		pump(c, 150);
+		key(in, 0x1D, FALSE, FALSE);
+		const macrdp_key_exp e[] = {
+			{ kCGEventFlagsChanged, kVK_Command, kCGEventFlagMaskCommand },
+			{ kCGEventKeyDown, kVK_ANSI_C, kCGEventFlagMaskCommand },
+			{ kCGEventKeyUp, kVK_ANSI_C, kCGEventFlagMaskCommand },
+			{ kCGEventFlagsChanged, kVK_Command, 0 },
+			{ kCGEventFlagsChanged, kVK_Command, kCGEventFlagMaskCommand },
+			{ kCGEventFlagsChanged, kVK_Command, 0 },
+		};
+		n = collect(c, 6, got);
+		macrdp_evtap_check_keys("rdp keys: Ctrl+C → Cmd+C, lone Ctrl", got, n, e, 6);
+	}
+
+	/* 2c. Ctrl+click: the held-back Ctrl lands before the click and is on it. */
+	{
+		key(in, 0x1D, FALSE, TRUE);
+		freerdp_input_send_mouse_event(in, PTR_FLAGS_DOWN | PTR_FLAGS_BUTTON1, 50, 50);
+		freerdp_input_send_mouse_event(in, PTR_FLAGS_BUTTON1, 50, 50);
+		key(in, 0x1D, FALSE, FALSE);
+		n = collect(c, 5, got);
+		int dn = -1;
+		for (int i = 0; i < n; i++)
+			if (got[i].type == kCGEventLeftMouseDown)
+				dn = i;
+		snprintf(why, sizeof(why), "%d events, first %s, click flags 0x%llX", n,
+		         n ? macrdp_evtap_type_name(got[0].type) : "-",
+		         dn >= 0 ? (unsigned long long)(got[dn].flags & MACRDP_EVTAP_MODS) : 0ull);
+		macrdp_evtap_result(n >= 4 && got[0].type == kCGEventFlagsChanged && got[0].keycode == kVK_Command &&
+		                        dn > 0 && (got[dn].flags & kCGEventFlagMaskCommand),
+		                    "rdp keys: Ctrl+click → Cmd+click", why);
+		pump(c, 600); /* past the double-click interval for the click tests below */
+	}
+
+	/* 2d. A Synchronize (client regained focus) releases keys still held: whatever
+	 * was let go while the client was unfocused never reached us. */
+	{
+		const UINT32 caps = (CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) &
+		                     kCGEventFlagMaskAlphaShift)
+		                        ? KBD_SYNC_CAPS_LOCK
+		                        : 0;
+		key(in, 0x38, FALSE, TRUE); /* Alt down (Alt+Tab away) … */
+		freerdp_input_send_synchronize_event(in, caps | KBD_SYNC_NUM_LOCK); /* … focus back */
+		const macrdp_key_exp e[] = {
+			{ kCGEventFlagsChanged, kVK_Option, kCGEventFlagMaskAlternate },
+			{ kCGEventFlagsChanged, kVK_Option, 0 },
+		};
+		n = collect(c, 2, got);
+		macrdp_evtap_check_keys("rdp keys: Synchronize releases held Alt", got, n, e, 2);
 	}
 
 	/* 2b. Num Lock off (client Synchronize) → keypad navigates; Pause (E1 Ctrl + Num

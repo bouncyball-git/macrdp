@@ -229,6 +229,29 @@ static BOOL peer_logon(freerdp_peer* client, const SEC_WINNT_AUTH_IDENTITY* iden
 /* ---- FreeRDP input callbacks → CGEvent. ctx->input is NULL until streaming
  * starts, so all of these no-op safely before then. ---- */
 
+/* Forward one key to the injector, tracking left/right Ctrl and Alt for the
+ * Ctrl+Alt+<n> view-switch chord (only keys that really reach the Mac count, so
+ * AltGr's dropped fake Ctrl never makes AltGr+<digit> a view switch). */
+static void key_forward(macrdp_peer_context* ctx, UINT8 code, BOOL ext, BOOL down)
+{
+	if (code == 0x1D)
+		ctx->mod_ctrl = down;
+	else if (code == 0x38)
+		ctx->mod_alt = down;
+	if (ctx->input)
+		macrdp_input_key(ctx->input, code, ext, down);
+}
+
+/* Send a held-back left Ctrl press (see peer_keyboard_event: AltGr). */
+static void lctrl_flush(macrdp_peer_context* ctx)
+{
+	if (!ctx->lctrl_pending)
+		return;
+	ctx->lctrl_pending = FALSE;
+	ctx->lctrl_held = TRUE;
+	key_forward(ctx, 0x1D, FALSE, TRUE);
+}
+
 static BOOL peer_keyboard_event(rdpInput* input, UINT16 flags, UINT8 code)
 {
 	macrdp_peer_context* ctx = (macrdp_peer_context*)input->context;
@@ -236,6 +259,7 @@ static BOOL peer_keyboard_event(rdpInput* input, UINT16 flags, UINT8 code)
 	const BOOL           down = (flags & KBD_FLAGS_RELEASE) == 0;
 	wlog_debug("input: key 0x%02X flags 0x%04X%s%s", code, flags, ext ? " ext" : "",
 	           down ? " down" : " up");
+	ctx->in_keys++;
 
 	/* Pause arrives as E1-prefixed Ctrl followed by a plain Num Lock scancode. macOS
 	 * has no Pause; swallow the pair so it neither presses Ctrl nor flips Num Lock. */
@@ -248,12 +272,46 @@ static BOOL peer_keyboard_event(rdpInput* input, UINT16 flags, UINT8 code)
 	if (code == 0x45 && !ext && ctx->pause_seq)
 		return TRUE;
 
-	/* Track Ctrl/Alt (both sides: the extended flag distinguishes right from left, but
-	 * either counts) so we can spot the view-switch chord. */
-	if (code == 0x1D)
-		ctx->mod_ctrl = down;
-	else if (code == 0x38)
-		ctx->mod_alt = down;
+	/* AltGr: Windows clients send it as a synthesized LEFT Ctrl press immediately
+	 * followed by Right Alt (E0 38). On a Mac AltGr is Option alone — with the Ctrl it
+	 * becomes Control+Option+key and types nothing. So a left Ctrl press is held back
+	 * until the next input: Right Alt → it was AltGr's fake Ctrl, drop it (and its
+	 * repeats and release); anything else (or ~50 ms passing) → send it. */
+	if (code == 0x1D && !ext)
+	{
+		if (down)
+		{
+			if (ctx->lctrl_fake || ctx->lctrl_pending)
+				return TRUE; /* autorepeat while AltGr / still undecided */
+			if (ctx->lctrl_held)
+			{
+				key_forward(ctx, code, ext, TRUE); /* autorepeat of a real Ctrl */
+				return TRUE;
+			}
+			ctx->lctrl_pending = TRUE;
+			ctx->lctrl_pending_ms = GetTickCount64();
+			return TRUE;
+		}
+		if (ctx->lctrl_fake)
+		{
+			ctx->lctrl_fake = FALSE;
+			return TRUE;
+		}
+		lctrl_flush(ctx);
+		ctx->lctrl_held = FALSE;
+		key_forward(ctx, code, ext, FALSE);
+		return TRUE;
+	}
+	if (ctx->lctrl_pending)
+	{
+		if (code == 0x38 && ext && down)
+		{
+			ctx->lctrl_pending = FALSE;
+			ctx->lctrl_fake = TRUE;
+		}
+		else
+			lctrl_flush(ctx);
+	}
 
 	/* Ctrl+Alt+1..9 shows that monitor, Ctrl+Alt+0 the whole desktop. Swallowed — it
 	 * is a server-side view switch and must never reach the session. Scancodes:
@@ -264,9 +322,7 @@ static BOOL peer_keyboard_event(rdpInput* input, UINT16 flags, UINT8 code)
 		return TRUE;
 	}
 
-	ctx->in_keys++;
-	if (ctx->input)
-		macrdp_input_key(ctx->input, code, ext, down);
+	key_forward(ctx, code, ext, down);
 	return TRUE;
 }
 
@@ -276,6 +332,7 @@ static BOOL peer_unicode_keyboard_event(rdpInput* input, UINT16 flags, UINT16 co
 {
 	macrdp_peer_context* ctx = (macrdp_peer_context*)input->context;
 	ctx->in_unicode++;
+	lctrl_flush(ctx);
 	if (ctx->input && (flags & KBD_FLAGS_RELEASE) == 0)
 		macrdp_input_unicode(ctx->input, code);
 	return TRUE;
@@ -289,6 +346,14 @@ static BOOL peer_synchronize_event(rdpInput* input, UINT32 flags)
 	          (flags & KBD_SYNC_NUM_LOCK) ? "on" : "off");
 	ctx->sync_flags = flags;
 	ctx->sync_seen = TRUE;
+	/* A Synchronize is sent when the client (re)gains focus; keys it released while
+	 * unfocused (Alt in Alt+Tab, say) never reached us. Clients re-send whatever is
+	 * still held, so start from nothing held — no stuck modifiers. */
+	ctx->lctrl_pending = ctx->lctrl_fake = ctx->lctrl_held = FALSE;
+	ctx->mod_ctrl = ctx->mod_alt = FALSE;
+	ctx->pause_seq = FALSE;
+	if (ctx->input)
+		macrdp_input_release_keys(ctx->input);
 	if (ctx->input)
 		macrdp_input_sync_locks(ctx->input, (flags & KBD_SYNC_CAPS_LOCK) != 0,
 		                        (flags & KBD_SYNC_NUM_LOCK) != 0,
@@ -311,6 +376,7 @@ static BOOL peer_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 {
 	macrdp_peer_context* ctx = (macrdp_peer_context*)input->context;
 	ctx->in_mouse++;
+	lctrl_flush(ctx); /* Ctrl+click: the held-back Ctrl must land first */
 	/* Drag diagnostics (--log-level debug): every pointer PDU that carries a button
 	 * flag, and every move while a button is held. */
 	if (flags & (PTR_FLAGS_BUTTON1 | PTR_FLAGS_BUTTON2 | PTR_FLAGS_BUTTON3))
@@ -429,6 +495,7 @@ static BOOL peer_rel_mouse_event(rdpInput* input, UINT16 flags, INT16 dx, INT16 
 static BOOL peer_ext_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 {
 	macrdp_peer_context* ctx = (macrdp_peer_context*)input->context;
+	lctrl_flush(ctx);
 	if (!ctx->input)
 		return TRUE;
 	if (flags & (PTR_XFLAGS_BUTTON1 | PTR_XFLAGS_BUTTON2))
@@ -893,7 +960,16 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 			count += (DWORD)macrdp_clip_get_handles(ctx->clip, handles + count,
 			                                        (int)(ARRAYSIZE(handles) - count));
 
-		const DWORD wait_ms = ctx->session ? MACRDP_FRAME_POLL_MS : MACRDP_PEER_POLL_MS;
+		DWORD wait_ms = ctx->session ? MACRDP_FRAME_POLL_MS : MACRDP_PEER_POLL_MS;
+		if (ctx->lctrl_pending)
+		{
+			/* A lone Ctrl press held back for AltGr detection: send it after 50 ms. */
+			const UINT64 age = GetTickCount64() - ctx->lctrl_pending_ms;
+			if (age >= 50)
+				lctrl_flush(ctx);
+			else if (wait_ms > 50 - age)
+				wait_ms = (DWORD)(50 - age);
+		}
 		DWORD       status = WaitForMultipleObjects(count, handles, FALSE, wait_ms);
 		if (status == WAIT_FAILED)
 		{
@@ -1043,6 +1119,26 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 				          geom.out_y);
 			ctx->input = macrdp_input_open(&geom);
 			ctx->ptr_known = FALSE;
+			if (ctx->input)
+			{
+				/* Modifier layout: "auto" follows the client — PC clients get Ctrl⇄Cmd
+				 * (Ctrl+C/V/Z do what a Windows user expects), Apple clients already send
+				 * Cmd as Win, so they stay positional. */
+				const UINT32 os =
+				    freerdp_settings_get_uint32(client->context->settings, FreeRDP_OsMajorType);
+				const BOOL apple = os == OSMAJORTYPE_MACINTOSH || os == OSMAJORTYPE_OSX ||
+				                   os == OSMAJORTYPE_IOS;
+				macrdp_modmap mm = macrdp_input_get_modmap();
+				const BOOL    is_auto = mm == MACRDP_MODMAP_AUTO;
+				if (is_auto)
+					mm = apple ? MACRDP_MODMAP_DEFAULT : MACRDP_MODMAP_CTRL_CMD;
+				macrdp_input_use_modmap(ctx->input, mm);
+				wlog_info("input: modifiers %s%s (client OS type 0x%04" PRIX32 ")",
+				          mm == MACRDP_MODMAP_CTRL_CMD
+				              ? "Ctrl→Cmd, Win→Control, Alt→Option"
+				              : "Ctrl→Control, Alt→Option, Win→Cmd",
+				          is_auto ? " [auto]" : "", os);
+			}
 			/* The client's Synchronize (lock state) usually arrives before streaming
 			 * starts — replay it into the new injector. */
 			if (ctx->input && ctx->sync_seen)

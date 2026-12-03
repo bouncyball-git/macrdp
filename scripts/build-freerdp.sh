@@ -11,7 +11,8 @@
 # Only what macrdp needs is built: libfreerdp + libfreerdp-server + server
 # channels (rdpgfx, cliprdr, rdpsnd, disp, ...) + WinPR + winpr-tools (makecert).
 # No clients, no shadow/proxy, and FreeRDP's own FFmpeg integration is off —
-# macrdp drives libavcodec / VideoToolbox itself.
+# macrdp drives libavcodec / VideoToolbox itself. patches/freerdp/*.patch are
+# applied on top of the release (see each patch's header for why).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -47,6 +48,18 @@ if [[ ! -d "$SRC/.git" ]]; then
 	mkdir -p "$(dirname "$SRC")"
 	git clone --depth 1 --branch "$FREERDP_VERSION" "$FREERDP_REPO" "$SRC"
 fi
+
+# macrdp's patches on top of the pinned release (patches/freerdp/*.patch, applied in
+# order; idempotent — an already-applied patch is detected and skipped).
+for p in "$ROOT"/patches/freerdp/*.patch; do
+	[[ -e "$p" ]] || continue
+	if git -C "$SRC" apply --reverse --check "$p" 2>/dev/null; then
+		echo "==> patch already applied: $(basename "$p")"
+	else
+		git -C "$SRC" apply "$p"
+		echo "==> applied patch: $(basename "$p")"
+	fi
+done
 
 [[ "${CLEAN:-0}" == 1 ]] && rm -rf "$BUILD"
 

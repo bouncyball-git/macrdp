@@ -23,7 +23,8 @@ shared, the platform layer is native macOS. Design and status: [docs/PLAN.md](do
   RemoteFX Progressive for clients that disable AVC, lossless ClearCodec opt-in.
 - **Input**: full keyboard (scancode → Mac key codes, Caps Lock sync, any Unicode
   character), mouse with double-click and drag, wheel; Retina-correct pointer
-  mapping; optional Ctrl⇄Cmd swap for PC clients (`--modifiers ctrl-cmd`).
+  mapping; Ctrl⇄Cmd swapped automatically for PC clients (`--modifiers` overrides);
+  AltGr, Num Lock/Caps Lock state, media keys and Menu handled.
 - **Cursor** shape forwarded as an RDP pointer (drawn locally by the client).
 - **Clipboard** (text + images, both directions) and **audio** output.
 - **Auth**: TLS + PAM (your macOS password) or NLA; single owner with a
@@ -45,7 +46,7 @@ scripts/build-freerdp.sh      # once: FreeRDP 3.34.1 server stack -> deps/instal
 ```bash
 build/debug/macrdp --list-displays          # pick a display UUID (default: main display)
 build/debug/macrdp --port 3389              # TLS + PAM: log in with your Mac account
-build/debug/macrdp --modifiers ctrl-cmd     # PC client: Ctrl+C/V/Z act as Cmd
+build/debug/macrdp --modifiers default      # force Ctrl→Control even for PC clients
 build/debug/macrdp --set-nla-password       # enable NLA (separate password), exit
 ```
 

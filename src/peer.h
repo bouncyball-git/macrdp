@@ -69,6 +69,9 @@ typedef struct
 	BOOL                 pause_seq; /* inside a Pause (E1 Ctrl + Num Lock) sequence */
 	BOOL                 sync_seen; /* client sent Synchronize; sync_flags valid */
 	UINT32               sync_flags;
+	/* AltGr detection: a left Ctrl press held back until the next input. */
+	BOOL                 lctrl_pending, lctrl_fake, lctrl_held;
+	UINT64               lctrl_pending_ms;
 	UINT16               surface_id; /* base/first surface id */
 	/* Streamed surfaces: one covering the whole capture normally, or one per monitor
 	 * when the grab is the whole multi-output desktop (filled by macrdp_gfx_*). */
