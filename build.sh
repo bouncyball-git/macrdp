@@ -33,6 +33,10 @@ if [ "$PACKAGE" = 1 ]; then
 fi
 [ -n "$MODES" ] || MODES=debug
 
+# A stable signing identity, so macOS permissions survive rebuilds (once; see
+# scripts/signing.sh). MACRDP_ADHOC=1 skips it.
+[ "${MACRDP_ADHOC:-0}" = 1 ] || scripts/signing.sh setup
+
 [ -f deps/install/lib/pkgconfig/freerdp-server3.pc ] || {
 	echo ">> FreeRDP not built yet — running scripts/build-freerdp.sh"
 	scripts/build-freerdp.sh

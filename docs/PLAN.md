@@ -111,10 +111,15 @@ Keyboard details (all covered by `--input-test` and the loopback probe):
   fails; we log a clear hint and the client gets the "no display" notice.
 - **Accessibility** — `CGEventPost`. Checked with `AXIsProcessTrusted()` at
   input open; prompts once via `AXIsProcessTrustedWithOptions`.
-- Grants attach to the code signature. During development the *terminal* that
-  launches macrdp holds them; for the LaunchAgent the binary must be signed
-  (ad-hoc is fine locally, Developer ID for distribution) so rebuilds keep the
-  grant.
+- Grants attach to the code signature's designated requirement. An ad-hoc
+  signature's requirement is its cdhash, so every rebuild is a "different" app:
+  System Settings keeps showing the toggle ON while the new build is refused.
+  `scripts/signing.sh` therefore creates a self-signed "macrdp Local Signing"
+  identity once (own keychain, no prompts) and every build, `-package` and
+  `install.sh` sign with it — requirement `identifier "com.macrdp.server" and
+  certificate leaf = H"…"`, shared by all builds. `CODESIGN_IDENTITY` overrides
+  it (Developer ID for distribution). When started from a terminal, the
+  terminal holds the grants instead.
 
 ## 6. Build
 

@@ -13,8 +13,8 @@ Wayland): the RDP core is shared, the platform layer is native macOS.
 
 > Status: **v0.9.** Streaming (RemoteFX Progressive, H.264), keyboard and mouse,
 > resizing and clipboard verified with a Windows client; audio, NLA and H.264
-> verified with FreeRDP over loopback. Menu bar app; not yet packaged for other
-> Macs (the bundle links the local FreeRDP build and is ad-hoc signed).
+> verified with FreeRDP over loopback. Menu bar app; `./build.sh -package` makes a
+> self-contained app (Apple Silicon; needs a Developer ID to pass Gatekeeper).
 
 ## Features
 
@@ -52,7 +52,8 @@ scripts/build-freerdp.sh      # once: FreeRDP 3.34.1 server stack -> deps/instal
 `-package` copies every non-system library the app uses (FreeRDP, Homebrew's
 FFmpeg/OpenSSL and their codecs) into `macrdp.app/Contents/Frameworks`, relinks
 them, ships their licence notices in `Contents/Resources/licenses/`, and signs
-the app — ad-hoc, or with `CODESIGN_IDENTITY="Developer ID Application: …"`.
+the app — with the local identity (below), or `CODESIGN_IDENTITY="Developer ID
+Application: …"`.
 The app requires the newest macOS any bundled library was built for (Homebrew
 builds for the running macOS); its `LSMinimumSystemVersion` says which.
 
@@ -69,8 +70,13 @@ open build/debug/macrdp.app                 # menu bar app (or: macrdp --menubar
 Started as `macrdp.app` (Finder, `open`, Start at Login) macrdp shows a menu
 bar icon and logs to `~/.config/macrdp/log/macrdp.log`; the plain binary stays
 headless unless given `--menubar`. The app needs its own Screen Recording and
-Accessibility grants — the menu shows whether it has them. The bundle is
-ad-hoc signed, so macOS asks again after a rebuild.
+Accessibility grants — the menu shows whether it has them.
+
+Builds are signed with a stable local identity that `build.sh` creates on first
+run (`scripts/signing.sh`: a self-signed certificate in its own keychain,
+`~/Library/Keychains/macrdp-signing.keychain-db`). The grants therefore survive
+rebuilds; with ad-hoc signing (`MACRDP_ADHOC=1`) every build would need them
+again.
 
 On first use macOS asks for **Screen & System Audio Recording** and
 **Accessibility** (System Settings → Privacy & Security). When run from a

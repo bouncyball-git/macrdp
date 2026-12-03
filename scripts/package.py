@@ -17,9 +17,9 @@ Called by `./build.sh -package` after the release build. Steps:
 3. Set LSMinimumSystemVersion to the newest minimum OS of everything bundled. The app
    cannot run below the oldest macOS its libraries were built for, whatever
    CMAKE_OSX_DEPLOYMENT_TARGET says.
-4. Sign the libraries, then the app. The signature is ad-hoc unless
-   CODESIGN_IDENTITY is set; a real identity also gets the hardened runtime and a
-   timestamp, as notarization requires.
+4. Sign the libraries, then the app, through scripts/signing.sh: CODESIGN_IDENTITY if
+   set (a Developer ID also gets the hardened runtime and a timestamp, as
+   notarization requires), else the stable local identity, else ad-hoc.
 5. Verify: strict signature check; no reference outside the bundle or the system;
    the app runs (--version) and dyld loads nothing from outside.
 6. Write macrdp-<version>-<arch>.dmg and .zip to OUT_DIR.
@@ -34,7 +34,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build/release"))
 OUT = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "dist"))
-IDENTITY = os.environ.get("CODESIGN_IDENTITY", "-")
+DEV_ID = os.environ.get("CODESIGN_IDENTITY", "")  # a real (Apple-issued) identity
+SIGN = os.path.join(ROOT, "scripts/signing.sh")
 BUNDLE_ID = "com.macrdp.server"
 # Where @rpath references resolve at build time (FreeRDP uses @rpath install names).
 SEARCH = [os.path.join(ROOT, "deps/install/lib"), "/opt/homebrew/lib", "/usr/local/lib"]
@@ -209,12 +210,13 @@ def main():
     print(f"==> LSMinimumSystemVersion {newest}")
 
     # 4. Sign: libraries first, then the app (which seals them).
-    real_id = IDENTITY != "-"
+    real_id = bool(DEV_ID)
     extra = ["--options", "runtime", "--timestamp"] if real_id else []
     for name in names.values():
-        run("codesign", "--force", "--sign", IDENTITY, *extra, os.path.join(fw, name))
-    run("codesign", "--force", "--sign", IDENTITY, *extra, "--identifier", BUNDLE_ID, app)
-    print(f"==> signed ({'identity: ' + IDENTITY if real_id else 'ad-hoc'})")
+        run(SIGN, "sign", os.path.join(fw, name), *extra)
+    run(SIGN, "sign", app, *extra, "--identifier", BUNDLE_ID)
+    print(f"==> signed: {run(SIGN, 'identity').strip()}")
+    print("    " + run("codesign", "-d", "-r-", app).strip().splitlines()[-1])
 
     # 5. Verify.
     run("codesign", "--verify", "--deep", "--strict", app)
@@ -251,7 +253,7 @@ def main():
         "-fs", "HFS+", "-format", "UDZO", "-ov", base + ".dmg")
     shutil.rmtree(stage)
     if real_id:
-        run("codesign", "--force", "--sign", IDENTITY, "--timestamp", base + ".dmg")
+        run(SIGN, "sign", base + ".dmg", "--timestamp")
     for ext in (".dmg", ".zip"):
         print(f"==> {base + ext}  ({os.path.getsize(base + ext) // 1048576} MB)")
 

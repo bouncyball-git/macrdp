@@ -139,6 +139,8 @@ add_custom_command(TARGET macrdp POST_BUILD
 	# of having its executable rewritten under it.
 	COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:macrdp> ${MACRDP_APP}/Contents/MacOS/macrdp.new
 	COMMAND ${CMAKE_COMMAND} -E rename ${MACRDP_APP}/Contents/MacOS/macrdp.new ${MACRDP_APP}/Contents/MacOS/macrdp
-	COMMAND codesign --force --sign - --identifier com.macrdp.server ${MACRDP_APP}
+	# Stable local identity if set up (scripts/signing.sh), so Screen Recording and
+	# Accessibility grants survive rebuilds; ad-hoc otherwise.
+	COMMAND ${CMAKE_SOURCE_DIR}/scripts/signing.sh sign ${MACRDP_APP} --identifier com.macrdp.server
 	COMMENT "Assembling macrdp.app"
 	VERBATIM)

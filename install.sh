@@ -2,7 +2,8 @@
 # Install macrdp for the current user and run it at login (LaunchAgent).
 #
 #   ./install.sh                         # PREFIX=~/.local/opt/macrdp, ad-hoc signed
-#   CODESIGN_IDENTITY="Apple Development: …" ./install.sh
+#   CODESIGN_IDENTITY="Apple Development: …" ./install.sh   (else the local identity,
+#                                                            see scripts/signing.sh)
 #
 # Layout: $PREFIX/bin/macrdp + $PREFIX/lib/<FreeRDP dylibs> (self-contained; the
 # Homebrew ffmpeg/openssl it links stay where Homebrew put them).
@@ -15,7 +16,6 @@ set -eu
 cd "$(dirname "$0")"
 
 PREFIX="${PREFIX:-$HOME/.local/opt/macrdp}"
-IDENTITY="${CODESIGN_IDENTITY:--}"
 LABEL=com.macrdp.server
 AGENT="$HOME/Library/LaunchAgents/$LABEL.plist"
 CONF_DIR="$HOME/.config/macrdp"
@@ -38,13 +38,14 @@ for rp in $(otool -l "$BIN" | awk '/LC_RPATH/{getline; getline; print $2}'); do
 done
 install_name_tool -add_rpath "@executable_path/../lib" "$BIN"
 
-echo ">> Code-signing (identity: $IDENTITY)"
+echo ">> Code-signing (identity: $(scripts/signing.sh identity))"
 for lib in "$PREFIX"/lib/lib*.dylib; do
-	[ -L "$lib" ] || codesign --force --sign "$IDENTITY" "$lib"
+	[ -L "$lib" ] || scripts/signing.sh sign "$lib"
 done
-codesign --force --sign "$IDENTITY" --identifier "$LABEL" "$BIN"
-[ "$IDENTITY" = "-" ] &&
-	echo "   (ad-hoc: Screen Recording / Accessibility must be re-granted after each reinstall)"
+scripts/signing.sh sign "$BIN" --identifier "$LABEL"
+case "$(scripts/signing.sh identity)" in
+	-*) echo "   (ad-hoc: Screen Recording / Accessibility must be re-granted after each reinstall)" ;;
+esac
 
 if [ ! -f "$CONF_DIR/macrdp.conf" ]; then
 	install -m 0600 packaging/macrdp.conf.example "$CONF_DIR/macrdp.conf"
