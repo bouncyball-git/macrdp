@@ -76,6 +76,7 @@ struct macrdp_capture
 	uint64_t cur_hash, cur_pos_seq, cur_shape_seq;
 	uint8_t* cur_bgra;
 	size_t   cur_cap;
+	double   cur_scale; /* shape pixels per point; 0 = the capture's own density */
 };
 
 static long mono_ms(void)
@@ -215,6 +216,10 @@ static void cursor_poll(struct macrdp_capture* c)
 		pthread_mutex_lock(&c->mu);
 		const double sx = c->info.log_w > 0 ? (double)c->info.width / c->info.log_w : 1.0;
 		const double sy = c->info.log_h > 0 ? (double)c->info.height / c->info.log_h : 1.0;
+		/* The shape is rendered at the density the CLIENT sees (set by the peer for a
+		 * scaled view), so it matches the size it has relative to the picture. */
+		const double ssx = c->cur_scale > 0 ? c->cur_scale : sx;
+		const double ssy = c->cur_scale > 0 ? c->cur_scale : sy;
 		const int    px = (int)((pt.x - c->info.origin_x) * sx);
 		const int    py = (int)((pt.y - c->info.origin_y) * sy);
 		if (px != c->cur_x || py != c->cur_y)
@@ -230,8 +235,8 @@ static void cursor_poll(struct macrdp_capture* c)
 		if (!img || img.size.width <= 0 || img.size.height <= 0)
 			return;
 
-		int w = (int)ceil(img.size.width * sx);
-		int h = (int)ceil(img.size.height * sy);
+		int w = (int)ceil(img.size.width * ssx);
+		int h = (int)ceil(img.size.height * ssy);
 		if (w <= 0 || h <= 0)
 			return;
 		if (w > MACRDP_CURSOR_MAX_EDGE || h > MACRDP_CURSOR_MAX_EDGE)
@@ -265,6 +270,20 @@ static void cursor_poll(struct macrdp_capture* c)
 		CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), cg);
 		CGContextRelease(ctx);
 
+		/* RDP 32bpp pointers carry straight (non-premultiplied) alpha; sending CG's
+		 * premultiplied pixels darkens every soft edge on the client. */
+		for (size_t i = 0; i < stride * (size_t)h; i += 4)
+		{
+			const unsigned a = pix[i + 3];
+			if (a == 0 || a == 255)
+				continue;
+			for (int k = 0; k < 3; k++)
+			{
+				const unsigned v = (pix[i + k] * 255u + a / 2) / a;
+				pix[i + k] = (uint8_t)(v > 255 ? 255 : v);
+			}
+		}
+
 		uint64_t hash = 1469598103934665603ULL; /* FNV-1a over dims + pixels */
 		hash = (hash ^ (uint64_t)((w << 16) ^ h)) * 1099511628211ULL;
 		for (size_t i = 0; i < stride * (size_t)h; i++)
@@ -290,8 +309,8 @@ static void cursor_poll(struct macrdp_capture* c)
 				memcpy(c->cur_bgra, pix, need);
 				c->cur_w = w;
 				c->cur_h = h;
-				c->cur_hx = (int)(hs.x * sx);
-				c->cur_hy = (int)(hs.y * sy);
+				c->cur_hx = (int)(hs.x * ssx);
+				c->cur_hy = (int)(hs.y * ssy);
 				if (c->cur_hx >= w)
 					c->cur_hx = w - 1;
 				if (c->cur_hy >= h)
@@ -682,6 +701,19 @@ void macrdp_capture_set_active(macrdp_capture* c, int active)
 			c->cursor_suspended = 1;
 		}
 	}
+}
+
+void macrdp_capture_set_cursor_scale(macrdp_capture* c, double px_per_pt)
+{
+	if (!c)
+		return;
+	pthread_mutex_lock(&c->mu);
+	if (fabs(c->cur_scale - px_per_pt) > 1e-3)
+	{
+		c->cur_scale = px_per_pt;
+		c->cur_hash = 0; /* re-render + bump shape_seq on the next poll */
+	}
+	pthread_mutex_unlock(&c->mu);
 }
 
 void macrdp_capture_cursor(macrdp_capture* c, macrdp_cursor_state* out)

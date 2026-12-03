@@ -52,6 +52,11 @@ void macrdp_capture_redeliver(macrdp_capture* cap);
  * cheap. Used to idle the capture between client connections. */
 void macrdp_capture_set_active(macrdp_capture* cap, int active);
 
+/* Render the cursor shape at `px_per_pt` pixels per point — the density the client
+ * sees the display at (a downscaled view needs a smaller cursor). 0 = the capture's
+ * own density. Takes effect on the next cursor poll (shape_seq bumps). */
+void macrdp_capture_set_cursor_scale(macrdp_capture* cap, double px_per_pt);
+
 /* Snapshot the current cursor position/metadata (cheap; safe to call every poll). */
 void macrdp_capture_cursor(macrdp_capture* cap, macrdp_cursor_state* out);
 /* Copy the current cursor shape as packed BGRA (top-down, width*height*4) into dst.

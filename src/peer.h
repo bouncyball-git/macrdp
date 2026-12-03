@@ -62,6 +62,9 @@ typedef struct
 	int                  mod_ctrl, mod_alt; /* modifier state, for the switch hotkey */
 	int                  ptr_x, ptr_y; /* last pointer position injected (RDP coords) */
 	BOOL                 ptr_known;
+	/* Input received from the client (diagnostics, logged periodically). */
+	unsigned             in_keys, in_unicode, in_mouse, in_rel, in_logged;
+	UINT64               in_log_ms;
 	UINT16               surface_id; /* base/first surface id */
 	/* Streamed surfaces: one covering the whole capture normally, or one per monitor
 	 * when the grab is the whole multi-output desktop (filled by macrdp_gfx_*). */

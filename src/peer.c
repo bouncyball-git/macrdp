@@ -13,6 +13,7 @@
 
 #include <winpr/crt.h>
 #include <winpr/sam.h>
+#include <winpr/sysinfo.h>
 #include <winpr/synch.h>
 #include <winpr/thread.h>
 #include <winpr/wtsapi.h>
@@ -250,6 +251,7 @@ static BOOL peer_keyboard_event(rdpInput* input, UINT16 flags, UINT8 code)
 		return TRUE;
 	}
 
+	ctx->in_keys++;
 	if (ctx->input)
 		macrdp_input_key(ctx->input, code, ext, down);
 	return TRUE;
@@ -260,6 +262,7 @@ static BOOL peer_keyboard_event(rdpInput* input, UINT16 flags, UINT8 code)
 static BOOL peer_unicode_keyboard_event(rdpInput* input, UINT16 flags, UINT16 code)
 {
 	macrdp_peer_context* ctx = (macrdp_peer_context*)input->context;
+	ctx->in_unicode++;
 	if (ctx->input && (flags & KBD_FLAGS_RELEASE) == 0)
 		macrdp_input_unicode(ctx->input, code);
 	return TRUE;
@@ -290,6 +293,7 @@ static void pointer_to(macrdp_peer_context* ctx, UINT16 x, UINT16 y)
 static BOOL peer_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 {
 	macrdp_peer_context* ctx = (macrdp_peer_context*)input->context;
+	ctx->in_mouse++;
 	if (!ctx->input)
 		return TRUE;
 
@@ -376,6 +380,18 @@ static BOOL peer_refresh_rect(rdpContext* context, BYTE count, const RECTANGLE_1
 	return TRUE;
 }
 
+/* Relative pointer (mouse-capture mode). Not advertised, so clients shouldn't send it;
+ * counted so the input diagnostics show it if one does. */
+static BOOL peer_rel_mouse_event(rdpInput* input, UINT16 flags, INT16 dx, INT16 dy)
+{
+	macrdp_peer_context* ctx = (macrdp_peer_context*)input->context;
+	(void)flags;
+	(void)dx;
+	(void)dy;
+	ctx->in_rel++;
+	return TRUE;
+}
+
 static BOOL peer_ext_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 {
 	macrdp_peer_context* ctx = (macrdp_peer_context*)input->context;
@@ -452,6 +468,7 @@ static BOOL peer_post_connect(freerdp_peer* client)
 	input->SynchronizeEvent = peer_synchronize_event;
 	input->MouseEvent = peer_mouse_event;
 	input->ExtendedMouseEvent = peer_ext_mouse_event;
+	input->RelMouseEvent = peer_rel_mouse_event;
 	client->context->update->SuppressOutput = peer_suppress_output;
 	client->context->update->RefreshRect = peer_refresh_rect;
 
@@ -642,7 +659,11 @@ static BOOL peer_configure(freerdp_peer* client, const macrdp_peer_params* param
 	    /* MS-RDPEDISP: lets the client report viewport changes mid-session. */
 	    !freerdp_settings_set_bool(settings, FreeRDP_SupportDisplayControl, TRUE) ||
 	    !freerdp_settings_set_bool(settings, FreeRDP_FrameMarkerCommandEnabled, TRUE) ||
-	    !freerdp_settings_set_bool(settings, FreeRDP_SurfaceFrameMarkerEnabled, TRUE))
+	    !freerdp_settings_set_bool(settings, FreeRDP_SurfaceFrameMarkerEnabled, TRUE) ||
+	    /* Absolute pointer only: CGEvent injection maps client coordinates onto the
+	     * display; relative (mouse-capture) mode isn't implemented, so don't let
+	     * clients switch to it. */
+	    !freerdp_settings_set_bool(settings, FreeRDP_HasRelativeMouseEvent, FALSE))
 	{
 		wlog_error("peer: failed to enable graphics pipeline");
 		return FALSE;
@@ -970,6 +991,10 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 				          geom.out_y);
 			ctx->input = macrdp_input_open(&geom);
 			ctx->ptr_known = FALSE;
+			/* Cursor shape at the density the client sees: surface px per display pt. */
+			if (geom.out_w > 0)
+				macrdp_capture_set_cursor_scale(params->capture,
+				                                (double)geom.surface_w / geom.out_w);
 		}
 		/* No capture (yet): paint a status notice so the client sees what's happening
 		 * instead of a blank surface. Two stages: while the background open is in flight
@@ -1007,6 +1032,18 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 			 * local cursor and rely on these). MACRDP_NO_CURSOR=1 disables it. */
 			if (params->capture && !getenv("MACRDP_NO_CURSOR"))
 				peer_push_cursor(client, ctx, params->capture);
+		}
+
+		/* Input diagnostics: what the client sent, and whether we can inject it. */
+		const unsigned in_total = ctx->in_keys + ctx->in_unicode + ctx->in_mouse + ctx->in_rel;
+		if (in_total != ctx->in_logged && GetTickCount64() - ctx->in_log_ms >= 3000)
+		{
+			wlog_info("input: from client so far: %u key, %u unicode, %u pointer, %u relative "
+			          "(injector %s)",
+			          ctx->in_keys, ctx->in_unicode, ctx->in_mouse, ctx->in_rel,
+			          ctx->input ? "ready" : "NOT open");
+			ctx->in_logged = in_total;
+			ctx->in_log_ms = GetTickCount64();
 		}
 	}
 
