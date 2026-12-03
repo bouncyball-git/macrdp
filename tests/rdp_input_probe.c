@@ -15,6 +15,7 @@
 #include <Carbon/Carbon.h>
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 #include <freerdp/client.h>
 #include <freerdp/client/cmdline.h>
@@ -261,7 +262,31 @@ static void run_script(rdpContext* c)
 		macrdp_evtap_result(ok, "rdp wheel: up/down/hwheel, in place", why);
 	}
 
-	/* 7. X1 button at a new position (extended mouse PDU carries x,y too). */
+	/* 7. Drag as Windows clients send it: press 0x9000, moves 0x1800 (MOVE|BUTTON1
+	 * repeated while held — must NOT read as a release), release 0x1000. */
+	{
+		macrdp_evtap_sleep_ms(600); /* past the double-click interval */
+		freerdp_input_send_mouse_event(in, PTR_FLAGS_BUTTON1 | PTR_FLAGS_DOWN, 500, 300);
+		for (int i = 1; i <= 3; i++)
+			freerdp_input_send_mouse_event(in, PTR_FLAGS_MOVE | PTR_FLAGS_BUTTON1, 500 + 20 * i, 300);
+		freerdp_input_send_mouse_event(in, PTR_FLAGS_BUTTON1, 560, 300);
+		n = collect(c, 6, got);
+		const CGPoint w = expect_pt(&m, 560, 300);
+		bool          ok = n == 6 && got[0].type == kCGEventMouseMoved &&
+		          got[1].type == kCGEventLeftMouseDown && got[5].type == kCGEventLeftMouseUp &&
+		          at(got[5].loc, w);
+		for (int i = 2; ok && i < 5; i++)
+			ok = got[i].type == kCGEventLeftMouseDragged;
+		snprintf(why, sizeof(why), "%d events:", n);
+		for (int i = 0; i < n && i < 8; i++)
+		{
+			strncat(why, " ", sizeof(why) - strlen(why) - 1);
+			strncat(why, macrdp_evtap_type_name(got[i].type), sizeof(why) - strlen(why) - 1);
+		}
+		macrdp_evtap_result(ok, "rdp drag: MOVE|BUTTON1 while held", why);
+	}
+
+	/* 8. X1 button at a new position (extended mouse PDU carries x,y too). */
 	{
 		freerdp_input_send_extended_mouse_event(in, PTR_XFLAGS_DOWN | PTR_XFLAGS_BUTTON1, 400, 250);
 		freerdp_input_send_extended_mouse_event(in, PTR_XFLAGS_BUTTON1, 400, 250);

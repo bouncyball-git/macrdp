@@ -320,7 +320,14 @@ static BOOL peer_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 	else if (flags & (PTR_FLAGS_BUTTON1 | PTR_FLAGS_BUTTON2 | PTR_FLAGS_BUTTON3))
 		pointer_to(ctx, x, y);
 
+	/* Button transitions: a press (DOWN set) or a PDU without MOVE (a release).
+	 * Some clients (Windows) repeat the held button's bit on every move during a drag
+	 * — 0x1800 = MOVE|BUTTON1, no DOWN — meaning "still held", not "released"; Windows
+	 * servers treat it that way, and reading it as a release ended every drag on its
+	 * first move. */
 	const BOOL down = (flags & PTR_FLAGS_DOWN) != 0;
+	if ((flags & PTR_FLAGS_MOVE) && !down)
+		flags &= (UINT16) ~(PTR_FLAGS_BUTTON1 | PTR_FLAGS_BUTTON2 | PTR_FLAGS_BUTTON3);
 	if (flags & PTR_FLAGS_BUTTON1) /* left */
 		macrdp_input_button(ctx->input, 1, down);
 	if (flags & PTR_FLAGS_BUTTON2) /* right */
