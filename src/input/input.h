@@ -61,4 +61,13 @@ void macrdp_input_button(macrdp_input* in, int button, bool down);
 
 void macrdp_input_close(macrdp_input* in);
 
+/* Every event macrdp posts carries this in kCGEventSourceUserData ("macrdp"), so
+ * our own injected input can be told apart from the local user's. */
+#define MACRDP_EVENT_TAG 0x6D6163726470LL
+
+/* --input-test: inject a scripted sequence through the backend and verify it with a
+ * session event tap that swallows it (nothing reaches the focused app). Prints a
+ * PASS/FAIL line per check; returns 0 when all pass. */
+int macrdp_input_selftest(const macrdp_input_geometry* geom);
+
 #endif /* MACRDP_INPUT_H */

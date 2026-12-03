@@ -9,8 +9,10 @@
 # sfreerdp (scripts/build-test-client.sh), and Screen Recording permission for the
 # app running this script (the server captures the real display).
 #
-# Each case connects with a different graphics pipeline setup and passes when the
-# server delivered the initial full frame and kept streaming with the expected codec.
+# Each sfreerdp case connects with a different graphics pipeline setup and passes
+# when the server delivered the initial full frame and kept streaming with the
+# expected codec. The "input" case drives RDP input with tests/rdp_input_probe.c
+# and verifies what the server injects (needs Accessibility; nothing is typed).
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -100,6 +102,35 @@ run_case() {
 run_case avc420 "AVC420" /gfx:AVC420:on
 run_case progressive "Progressive" /gfx:AVC420:off,progressive:on
 run_case avc420-sound "AVC420" /gfx:AVC420:on /sound:sys:fake
+
+# RDP input end to end: a scripted FreeRDP client sends keyboard/unicode/mouse input;
+# the server's injected CGEvents are verified (and swallowed) by an event tap in the
+# probe, so nothing is typed or clicked locally. Needs Accessibility for this app.
+PROBE="$ROOT/build/test/rdp-input-probe"
+if "$ROOT/scripts/build-input-probe.sh" >"$T/probe-build.log" 2>&1; then
+	plog="$T/client-input.log"
+	"$PROBE" /v:127.0.0.1:"$PORT" /u:"$USER_NAME" /p:"$PW" /cert:ignore /gfx:AVC420:on /kbd:unicode:on \
+		>"$plog" 2>&1 &
+	ppid_=$!
+	( sleep 60; kill -KILL "$ppid_" 2>/dev/null ) &
+	watchdog=$!
+	wait "$ppid_"
+	prc=$?
+	kill "$watchdog" 2>/dev/null
+	wait "$watchdog" 2>/dev/null
+	if ((prc == 0)); then
+		echo "PASS  input"
+	else
+		echo "FAIL  input (exit $prc)"
+		fails=$((fails + 1))
+	fi
+	grep -E '^(PASS|FAIL|probe:)' "$plog" | sed 's/^/      /'
+	((prc == 0)) || grep -vE '^(PASS|FAIL|probe:)|\[WARN\]' "$plog" | tail -5 | sed 's/^/      /'
+	sleep 1
+else
+	echo "FAIL  input (probe build failed: $T/probe-build.log)"
+	fails=$((fails + 1))
+fi
 
 echo "== server log: $SLOG"
 grep -E 'h264:|audio:|clipboard:|input:' "$SLOG" | sed 's/^/   /' | sort -u | head -12

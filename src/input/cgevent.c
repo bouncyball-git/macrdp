@@ -362,6 +362,7 @@ macrdp_input* macrdp_input_open(const macrdp_input_geometry* geom)
 	}
 	/* Don't suppress the local mouse/keyboard after each injected event. */
 	CGEventSourceSetLocalEventsSuppressionInterval(in->src, 0.0);
+	CGEventSourceSetUserData(in->src, MACRDP_EVENT_TAG);
 	in->hid = open_hid_system();
 	if (!in->hid)
 		wlog_warn("input: IOHIDSystem unavailable — Caps Lock sync disabled");

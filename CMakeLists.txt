@@ -79,6 +79,8 @@ add_executable(macrdp
 	src/capture/sck.m
 	src/input/cgevent.c
 	src/input/pointer.c
+	src/input/selftest.c
+	src/input/evtap.c
 	src/encode/encoder.c
 	src/encode/progressive.c
 	src/encode/h264.c

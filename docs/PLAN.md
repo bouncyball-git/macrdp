@@ -96,7 +96,8 @@ scripts/build-freerdp.sh          # once: FreeRDP 3.34.1 -> deps/install
 ./build.sh                        # debug   -> build/debug/macrdp
 ./build.sh release                # release -> build/release/macrdp
 scripts/build-test-client.sh      # once: headless sfreerdp -> deps/client
-scripts/loopback-test.sh          # end-to-end loopback test (NLA, AVC420, Progressive, audio)
+scripts/loopback-test.sh          # end-to-end loopback test (NLA, AVC420, Progressive, audio, RDP input)
+build/debug/macrdp --input-test   # self-verifying CGEvent injection test (needs Accessibility)
 ```
 
 CMake finds FreeRDP through `deps/install/lib/pkgconfig` (prepended to
@@ -135,7 +136,14 @@ shape via `NSCursor.currentSystemCursor`, hashed for change detection.
 *Done when:* `--capture-test` writes correct PPMs at Retina resolution and a
 static screen yields no new frames.
 
-### Phase 4 — Input (CGEvent) — implemented, needs a manual `--input-test`
+### Phase 4 — Input (CGEvent) — ✅ verified (`--input-test`, RDP input probe)
+`--input-test` drives the backend directly and checks what the window server
+receives through an event tap that swallows the events (nothing is typed):
+key codes, modifier `flagsChanged`, Ctrl⇄Cmd, unicode/surrogates, Retina
+pointer mapping, click counts, drags, wheel, release-on-close. The loopback
+test's `input` case does the same over RDP (`tests/rdp_input_probe.c`): a
+scripted FreeRDP client sends scancodes, unicode, moves, clicks without a
+prior move, wheel/hwheel and X buttons into a downscaled 1024x576 view.
 `cgevent.c` implements `input.h`: scancode table, unicode via
 `CGEventKeyboardSetUnicodeString` (surrogate pairs joined), buttons with
 click-state, drag events while a button is held, wheel in line units,

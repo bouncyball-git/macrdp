@@ -60,6 +60,8 @@ typedef struct
 	int                  view_src_w, view_src_h; /* view size in CAPTURE pixels (pre-scale) */
 	int                  n_monitors;     /* monitors in the capture (1 = nothing to crop) */
 	int                  mod_ctrl, mod_alt; /* modifier state, for the switch hotkey */
+	int                  ptr_x, ptr_y; /* last pointer position injected (RDP coords) */
+	BOOL                 ptr_known;
 	UINT16               surface_id; /* base/first surface id */
 	/* Streamed surfaces: one covering the whole capture normally, or one per monitor
 	 * when the grab is the whole multi-output desktop (filled by macrdp_gfx_*). */

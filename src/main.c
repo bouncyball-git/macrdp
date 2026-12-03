@@ -173,7 +173,8 @@ static void usage(const char* argv0)
 	       "  --no-avc           Shorthand for --codec no-avc (exclude AVC/H.264)\n"
 #ifdef MACRDP_DIAGNOSTICS
 	       "  --capture-test     Capture the display, grab frames, write capture-test.ppm, exit\n"
-	       "  --input-test       Inject a test cursor + keyboard sequence via CGEvent, exit\n"
+	       "  --input-test       Self-check keyboard/pointer injection (events are verified\n"
+	       "                     with an event tap and swallowed — nothing is typed), exit\n"
 	       "  --auth-test        Exercise the single-owner ownership state machine, exit\n"
 	       "  --clearcodec-test  Round-trip the ClearCodec encoder vs FreeRDP's decoder, exit\n"
 #endif
@@ -514,45 +515,7 @@ static int run_input_test(void)
 		.out_x = m->x, .out_y = m->y, .out_w = m->w, .out_h = m->h,
 		.surface_w = dw, .surface_h = dh,
 	};
-	macrdp_input* in = macrdp_input_open(&g);
-	if (!in)
-		return 1;
-
-	wlog_info("input-test: moving cursor around the centre of the %dx%d px main display in 2s — "
-	          "watch your screen",
-	          dw, dh);
-	struct timespec one_s = { .tv_sec = 1 };
-	nanosleep(&one_s, NULL);
-	nanosleep(&one_s, NULL);
-
-	/* Trace a small diamond around the centre so the motion is unmistakable. */
-	const int cx = dw / 2, cy = dh / 2, r = dh / 6;
-	const int pts[5][2] = { { cx, cy }, { cx, cy - r }, { cx + r, cy }, { cx, cy + r }, { cx - r, cy } };
-	for (int i = 0; i < 5; i++)
-	{
-		macrdp_input_motion(in, pts[i][0], pts[i][1]);
-		nanosleep(&(struct timespec){ .tv_nsec = 400 * 1000000L }, NULL);
-	}
-
-	/* Type "macrdp ok" via AT set-1 scancodes (focus a text field to see it). */
-	wlog_info("input-test: typing 'macrdp ok' — focus a text editor now");
-	nanosleep(&one_s, NULL);
-	const int keys[] = { 0x32, 0x1E, 0x2E, 0x13, 0x20, 0x19, 0x39, 0x18, 0x25 }; /* m a c r d p _ o k */
-	for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
-	{
-		macrdp_input_key(in, keys[i], false, true);
-		macrdp_input_key(in, keys[i], false, false);
-		nanosleep(&(struct timespec){ .tv_nsec = 120 * 1000000L }, NULL);
-	}
-
-	/* And a non-ASCII string through the unicode path (layout-independent). */
-	const uint16_t uni[] = { ' ', 0x00E9, 0x00DF, 0x20AC, 0xD83D, 0xDE00 }; /* " éß€😀" */
-	for (size_t i = 0; i < sizeof(uni) / sizeof(uni[0]); i++)
-		macrdp_input_unicode(in, uni[i]);
-
-	wlog_info("input-test: done");
-	macrdp_input_close(in);
-	return 0;
+	return macrdp_input_selftest(&g);
 }
 
 /* Conformance self-test for the hand-written ClearCodec encoder: encode synthetic

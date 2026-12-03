@@ -276,14 +276,35 @@ static BOOL peer_synchronize_event(rdpInput* input, UINT32 flags)
 	return TRUE;
 }
 
+/* Move the injected pointer to (x,y) unless it is already there. */
+static void pointer_to(macrdp_peer_context* ctx, UINT16 x, UINT16 y)
+{
+	if (ctx->ptr_known && ctx->ptr_x == x && ctx->ptr_y == y)
+		return;
+	macrdp_input_motion(ctx->input, x, y);
+	ctx->ptr_x = x;
+	ctx->ptr_y = y;
+	ctx->ptr_known = TRUE;
+}
+
 static BOOL peer_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 {
 	macrdp_peer_context* ctx = (macrdp_peer_context*)input->context;
 	if (!ctx->input)
 		return TRUE;
 
+	/* A button event carries its own position and lands there even without
+	 * PTR_FLAGS_MOVE (touch-mode clients click without moving first). Wheel events
+	 * don't: many clients send them at (0,0), so they use the current position. */
 	if (flags & PTR_FLAGS_MOVE)
+	{
 		macrdp_input_motion(ctx->input, x, y);
+		ctx->ptr_x = x;
+		ctx->ptr_y = y;
+		ctx->ptr_known = TRUE;
+	}
+	else if (flags & (PTR_FLAGS_BUTTON1 | PTR_FLAGS_BUTTON2 | PTR_FLAGS_BUTTON3))
+		pointer_to(ctx, x, y);
 
 	const BOOL down = (flags & PTR_FLAGS_DOWN) != 0;
 	if (flags & PTR_FLAGS_BUTTON1) /* left */
@@ -358,10 +379,10 @@ static BOOL peer_refresh_rect(rdpContext* context, BYTE count, const RECTANGLE_1
 static BOOL peer_ext_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 {
 	macrdp_peer_context* ctx = (macrdp_peer_context*)input->context;
-	(void)x;
-	(void)y;
 	if (!ctx->input)
 		return TRUE;
+	if (flags & (PTR_XFLAGS_BUTTON1 | PTR_XFLAGS_BUTTON2))
+		pointer_to(ctx, x, y);
 	const BOOL down = (flags & PTR_XFLAGS_DOWN) != 0;
 	if (flags & PTR_XFLAGS_BUTTON1) /* X1 */
 		macrdp_input_button(ctx->input, 8, down);
@@ -916,6 +937,7 @@ static DWORD WINAPI peer_mainloop(LPVOID arg)
 				          geom.surface_w, geom.surface_h, geom.out_w, geom.out_h, geom.out_x,
 				          geom.out_y);
 			ctx->input = macrdp_input_open(&geom);
+			ctx->ptr_known = FALSE;
 		}
 		/* No capture (yet): paint a status notice so the client sees what's happening
 		 * instead of a blank surface. Two stages: while the background open is in flight
