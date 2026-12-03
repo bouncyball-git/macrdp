@@ -1,0 +1,182 @@
+# macrdp — Implementation Plan
+
+> A port of [wayrdp](../../wayrdp) (Wayland-native RDP server, pure C on
+> libfreerdp) to **macOS**. Same product, same RDP core, new platform layer.
+> Work phase by phase; each phase has a *Done when* to verify before moving on.
+> When a FreeRDP detail matters, read the real headers in `deps/install/include`
+> — never guess a signature.
+
+---
+
+## 1. Mission
+
+A **single-session RDP server for macOS** that shares the **live console
+session** of the user it runs as. It captures the screen with
+**ScreenCaptureKit**, encodes **AVC420 / H.264** (VideoToolbox) or **RemoteFX
+Progressive / ClearCodec**, streams over **RDPGFX**, and injects input with
+**CGEvent**. Admin-only; no headless or virtual display.
+
+## 2. Scope & non-goals
+
+**In scope (v1):** live capture of one display (picked by UUID or the main
+display); RDPGFX with per-client codec negotiation; keyboard, unicode and
+absolute pointer input; Retina-correct pointer mapping; PAM auth (TLS) + NLA
+(NTLM SAM); the single-owner session model; clipboard (text + images); audio
+output; launchd packaging.
+
+**Non-goals (v1):** the login window / lock screen (needs a root daemon — §8);
+multiple displays streamed at once (wayrdp's whole-desktop grab); virtual
+displays; RemoteApp; drive redirection.
+
+## 3. Locked decisions
+
+1. **Reuse wayrdp's RDP core unchanged where possible.** listener/peer/gfx/
+   session/encoders/config/log/notice/auth state machine and the CLIPRDR/RDPSND
+   protocol halves are platform-neutral C on FreeRDP + WinPR. Diff against
+   wayrdp should stay small and mechanical in those files.
+2. **Platform code lives behind the existing subsystem headers** (`capture.h`,
+   `input.h`, `display.h`, `clip.h`'s backend, `audio.h`'s backend). Objective-C
+   (`.m`) only in those backends; everything else stays C11.
+3. **FreeRDP is built from source** (`scripts/build-freerdp.sh`, pinned 3.34.1)
+   into `deps/install`, server stack only, no FreeRDP-side FFmpeg. No Homebrew
+   freerdp.
+4. **Homebrew provides only generic deps:** cmake, ninja, pkgconf, openssl,
+   ffmpeg (libavcodec/libswscale for H.264, AAC and clipboard PNG).
+5. **Identifiers are renamed `wayrdp_` → `macrdp_`**; the code is otherwise kept
+   recognisable so fixes can be cherry-picked between the two trees.
+6. **License Apache-2.0.**
+
+## 4. Platform mapping
+
+| wayrdp (Linux) | macrdp (macOS) | File |
+|---|---|---|
+| xdg-desktop-portal + PipeWire | ScreenCaptureKit `SCStream` (BGRA, dirty rects from `SCStreamFrameInfoDirtyRects`) | `src/capture/sck.m` |
+| Portal restore tokens | not needed — TCC "Screen Recording" grant is per binary | — |
+| SPA cursor metadata | `showsCursor = NO` + `NSCursor.currentSystemCursor` polled (shape, hotspot) | `src/capture/sck.m` |
+| uinput keyboard + abs pointer | `CGEventPost(kCGHIDEventTap)`; set-1 scancode → `kVK_*` table; click-state for double clicks; explicit modifier flags | `src/input/cgevent.c` |
+| LED-based lock sync | `IOHIDSetModifierLockState` (Caps Lock) | `src/input/cgevent.c` |
+| kscreen-doctor + `/sys/class/drm` | `CGGetActiveDisplayList`, `CGDisplayBounds`, `CGDisplayCreateUUIDFromDisplayID`, `NSScreen.localizedName` | `src/display.m` |
+| DRM "any connector connected" probe | active display count + `CGDisplayIsAsleep`; wake with `IOPMAssertionDeclareUserActivity` | `src/server.c` |
+| Wayland ext-data-control | `NSPasteboard` (poll `changeCount`; eager fetch from client) | `src/clipboard/pboard.m` |
+| PipeWire sink monitor | ScreenCaptureKit audio (`capturesAudio`, 48 kHz float → S16) | `src/audio/sckaudio.m` |
+| NVENC → VAAPI → x264 | `h264_videotoolbox` → `libx264` | `src/encode/h264.c` |
+| `loginctl lock-session` / `terminate-user` | `pmset displaysleepnow` / loginwindow `aevtrlgo` | `src/auth.c` |
+| systemd user unit, udev, `input` group | launchd LaunchAgent, code-signed binary/app bundle, TCC onboarding | `packaging/` |
+
+### Coordinate model (Retina)
+
+`macrdp_capture_info`: `width/height` = captured **pixels**;
+`origin_x/y`, `log_w/log_h` = the display's `CGDisplayBounds` in global
+**points** (origin may be negative on secondary displays). Pointer mapping:
+`pt = origin + rdp * log / surface` in floating point, posted with
+`CGEventCreateMouseEvent` — the same model as wayrdp's HiDPI path, minus the
+uinput ABS-range desktop clamp.
+
+### Modifier policy
+
+Default is positional: Ctrl→Control, Alt→Option, Win→Command. This is right for
+Mac clients (Windows App on Mac sends Cmd as Win). `--modifiers ctrl-cmd`
+swaps Ctrl⇄Command so a PC user's Ctrl+C/V/Z just works.
+
+## 5. Permissions (TCC)
+
+- **Screen Recording** — ScreenCaptureKit. Without it `SCShareableContent`
+  fails; we log a clear hint and the client gets the "no display" notice.
+- **Accessibility** — `CGEventPost`. Checked with `AXIsProcessTrusted()` at
+  input open; prompts once via `AXIsProcessTrustedWithOptions`.
+- Grants attach to the code signature. During development the *terminal* that
+  launches macrdp holds them; for the LaunchAgent the binary must be signed
+  (ad-hoc is fine locally, Developer ID for distribution) so rebuilds keep the
+  grant.
+
+## 6. Build
+
+```bash
+scripts/build-freerdp.sh          # once: FreeRDP 3.34.1 -> deps/install
+./build.sh                        # debug   -> build/debug/macrdp
+./build.sh release                # release -> build/release/macrdp
+```
+
+CMake finds FreeRDP through `deps/install/lib/pkgconfig` (prepended to
+`PKG_CONFIG_PATH` by CMakeLists) and links it with an rpath to
+`deps/install/lib`.
+
+## 7. Phases
+
+### Phase 0 — Toolchain ✅
+FreeRDP 3.34.1 from source, server stack only (`libfreerdp3`,
+`libfreerdp-server3`, `libwinpr3`, `libwinpr-tools3`), installed to
+`deps/install` with `@rpath` install names.
+*Done when:* `pkg-config --modversion freerdp-server3 winpr-tools3` reports
+3.34.1 and the server channel symbols (`rdpgfx_server_context_new`, …) exist.
+
+### Phase 1 — Port the core, build on macOS ✅
+Copy wayrdp's portable sources, rename to `macrdp_*`, drop Linux-only units
+(portal, pipewire, tokenstore, uinput, wlclip, pwaudio, kscreen fuzzer), CMake
+with `OBJC` enabled and Apple frameworks linked. Linux-isms fixed:
+`XDG_RUNTIME_DIR` lock path → `$TMPDIR`, `nproc` → `sysctl`.
+*Done when:* `./build.sh` produces `build/debug/macrdp`, `--help` runs,
+`--clearcodec-test` and `--auth-test` pass.
+
+### Phase 2 — Display enumeration ✅
+`display.m`: list active displays with UUID, name, bounds (points), pixel
+size, main flag. `--list-displays` prints them.
+*Done when:* the list matches System Settings → Displays.
+
+### Phase 3 — Capture (ScreenCaptureKit) ✅ (verified: --capture-test, Retina 3840x2160, pixel-space dirty rects)
+`sck.m` implements `capture.h`: SCStream at native pixel size, BGRA, 60 fps
+cap, queue depth 3, `showsCursor=NO`. Frame callback copies the IOSurface into
+the ping-pong buffer (same contract as pipewire.c: zero-copy grab, accumulated
+damage, `request_full`, `redeliver`, pause = `stopCapture`, resume =
+`startCapture`). Idle frames (`SCFrameStatusIdle`) produce no work. Cursor
+shape via `NSCursor.currentSystemCursor`, hashed for change detection.
+*Done when:* `--capture-test` writes correct PPMs at Retina resolution and a
+static screen yields no new frames.
+
+### Phase 4 — Input (CGEvent) — implemented, needs a manual `--input-test`
+`cgevent.c` implements `input.h`: scancode table, unicode via
+`CGEventKeyboardSetUnicodeString` (surrogate pairs joined), buttons with
+click-state, drag events while a button is held, wheel in line units,
+Caps Lock via IOHID.
+*Done when:* `--input-test` moves the pointer across a Retina display
+corner-to-corner and types text; double-click selects a word.
+
+### Phase 5 — Streaming end to end — implemented (VideoToolbox backend), needs a client test
+H.264 backend list → `h264_videotoolbox` (realtime, no B-frames, poll the async
+output so it is one-in-one-out) → `libx264`. Notice/Progressive/ClearCodec
+paths unchanged.
+*Done when:* `sdl-freerdp3 /v:mac /gfx:avc420` and mstsc show the live
+desktop with working keyboard + mouse; `/gfx:progressive` works too.
+
+### Phase 6 — Clipboard + audio — implemented, needs a client test
+`pboard.m` behind a small backend API (`macrdp_pboard_*`): poll `changeCount`
+in the peer pump (throttled), advertise text/PNG; client→local fetches eagerly
+on format list and writes UTF-8 + PNG/TIFF. `sckaudio.m` feeds `audio.c`
+(unchanged AAC/PCM RDPSND logic) S16LE stereo.
+*Done when:* copy/paste text and images both ways; system audio plays on the
+client.
+
+### Phase 7 — Session hygiene & packaging — implemented (wake/keep-awake, LaunchAgent, install.sh), untested
+Wake the display on connect (`IOPMAssertionDeclareUserActivity`) and hold a
+`PreventUserIdleDisplaySleep` assertion while streaming; lock/logout on
+release; LaunchAgent plist + `install.sh`; ad-hoc codesign step.
+*Done when:* `launchctl bootstrap gui/$UID …` runs macrdp at login and the
+TCC grants survive a rebuild + re-sign.
+
+## 8. Known risks / open questions
+
+- **Lock screen.** A per-user agent cannot capture or drive the lock screen /
+  login window. `--lock-on-release` therefore makes the machine unreachable
+  until someone unlocks it locally — keep it off by default and say so in
+  `--help`. A root LaunchDaemon path (like Screen Sharing) is a v2 project.
+- **Screen-recording reminders.** Recent macOS periodically re-confirms
+  screen-recording access for third-party apps; an unattended server may be
+  interrupted by that prompt. Needs verification on the target OS.
+- **Cursor shape.** `NSCursor.currentSystemCursor` covers standard and most
+  app cursors; if it proves unreliable, fall back to `showsCursor=YES`
+  (cursor baked into the video) and send a hidden RDP pointer.
+- **Multi-display.** v1 streams one display; Ctrl+Alt+<n> could later switch
+  the captured `SCDisplay` instead of cropping a desktop-wide grab.
+- **VideoToolbox latency.** FFmpeg's VT encoder is asynchronous; we poll for the
+  packet briefly after each frame. If that proves fragile, drive
+  `VTCompressionSession` directly (also enables zero-copy from the IOSurface).

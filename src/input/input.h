@@ -1,0 +1,64 @@
+#ifndef MACRDP_INPUT_H
+#define MACRDP_INPUT_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* Input subsystem: CGEvent injection into the HID event stream (needs the
+ * Accessibility permission). See docs/PLAN.md §4.
+ *
+ * Pointer mapping: CoreGraphics takes GLOBAL coordinates in POINTS, with the main
+ * display's top-left at (0,0) and other displays possibly at negative offsets. RDP
+ * surface coordinates (capture pixels, maybe downscaled) are mapped into the
+ * captured display's point rectangle in floating point, so Retina displays get
+ * sub-point precision. */
+
+typedef struct macrdp_input macrdp_input;
+
+typedef struct
+{
+	int desk_w, desk_h;       /* unused on macOS (kept for wayrdp parity) */
+	int out_x, out_y;         /* captured display origin, global points */
+	int out_w, out_h;         /* captured view size, points */
+	int surface_w, surface_h; /* RDP surface size (what the client sees) */
+} macrdp_input_geometry;
+
+/* Modifier layout: positional (Ctrl→Control, Alt→Option, Win→Command), or with
+ * Ctrl and Command swapped so a PC user's Ctrl+C/V/Z behaves as on Windows. */
+typedef enum
+{
+	MACRDP_MODMAP_DEFAULT,
+	MACRDP_MODMAP_CTRL_CMD,
+} macrdp_modmap;
+
+/* Parse "default" / "ctrl-cmd" (anything else → DEFAULT). */
+macrdp_modmap macrdp_modmap_from_string(const char* s);
+
+/* Process-wide modifier layout (set once at startup, before any input opens). */
+void macrdp_input_set_modmap(macrdp_modmap m);
+
+/* Returns NULL if the process lacks the Accessibility permission (a system prompt
+ * is raised once) or the geometry is invalid. */
+macrdp_input* macrdp_input_open(const macrdp_input_geometry* geom);
+
+/* scancode: RDP AT set-1 scancode; extended: E0-prefixed key; down: press/release. */
+void macrdp_input_key(macrdp_input* in, int scancode, bool extended, bool down);
+
+/* Type one UTF-16 code unit (call on the key-down). Surrogate pairs are joined:
+ * a high surrogate is held until its low half arrives. Any character can be typed —
+ * CGEvent carries the string itself, independent of the keyboard layout. */
+void macrdp_input_unicode(macrdp_input* in, uint32_t codeunit);
+
+/* Align Caps Lock with the client's state (Num/Scroll Lock don't exist on macOS). */
+void macrdp_input_sync_locks(macrdp_input* in, bool caps, bool num, bool scroll);
+
+/* x,y: RDP surface coordinates. */
+void macrdp_input_motion(macrdp_input* in, int x, int y);
+
+/* button: 1=left 2=middle 3=right 4/5=wheel up/down 6/7=hwheel 8/9=X1/X2.
+ * Wheel "buttons" emit one notch on down and ignore up. */
+void macrdp_input_button(macrdp_input* in, int button, bool down);
+
+void macrdp_input_close(macrdp_input* in);
+
+#endif /* MACRDP_INPUT_H */

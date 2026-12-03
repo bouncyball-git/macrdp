@@ -1,2 +1,75 @@
 # macrdp
-RDP server for modern macOS
+
+A **single-session RDP server for macOS**, in C on **libfreerdp**.
+
+macrdp shares the **live desktop** of the user it runs as: it captures the screen
+with **ScreenCaptureKit**, encodes **AVC420 / H.264** (VideoToolbox) or **RemoteFX
+Progressive / ClearCodec**, streams over **RDPGFX**, and injects keyboard and
+mouse with **CGEvent**. Any RDP client works — Windows App / mstsc, FreeRDP, the
+mobile clients.
+
+It is a port of [wayrdp](../wayrdp) (the same server for Wayland): the RDP core is
+shared, the platform layer is native macOS. Design and status: [docs/PLAN.md](docs/PLAN.md).
+
+> Status: **v0.1 — early.** Builds; display listing, capture and the self-tests
+> verified. Streaming to clients, input and clipboard/audio still to be verified
+> end to end.
+
+## Features
+
+- **Live capture** of one display at native Retina resolution, sRGB, up to 60 fps;
+  idle frames cost nothing, changed regions come from ScreenCaptureKit.
+- **Codecs** negotiated per client: H.264 via VideoToolbox (x264 fallback),
+  RemoteFX Progressive for clients that disable AVC, lossless ClearCodec opt-in.
+- **Input**: full keyboard (scancode → Mac key codes, Caps Lock sync, any Unicode
+  character), mouse with double-click and drag, wheel; Retina-correct pointer
+  mapping; optional Ctrl⇄Cmd swap for PC clients (`--modifiers ctrl-cmd`).
+- **Cursor** shape forwarded as an RDP pointer (drawn locally by the client).
+- **Clipboard** (text + images, both directions) and **audio** output.
+- **Auth**: TLS + PAM (your macOS password) or NLA; single owner with a
+  reconnect window; display woken on connect and kept awake while connected.
+
+## Build
+
+Needs Xcode command line tools and Homebrew `cmake ninja pkgconf openssl@3 ffmpeg`.
+FreeRDP is **built from source** (not Homebrew's) into `deps/`:
+
+```bash
+scripts/build-freerdp.sh      # once: FreeRDP 3.34.1 server stack -> deps/install
+./build.sh                    # debug   -> build/debug/macrdp
+./build.sh release            # release -> build/release/macrdp
+```
+
+## Run
+
+```bash
+build/debug/macrdp --list-displays          # pick a display UUID (default: main display)
+build/debug/macrdp --port 3389              # TLS + PAM: log in with your Mac account
+build/debug/macrdp --modifiers ctrl-cmd     # PC client: Ctrl+C/V/Z act as Cmd
+build/debug/macrdp --set-nla-password       # enable NLA (separate password), exit
+```
+
+On first use macOS asks for **Screen & System Audio Recording** and
+**Accessibility** (System Settings → Privacy & Security). When run from a
+terminal the grants belong to the terminal app.
+
+Install as a login agent (self-contained in `~/.local/opt/macrdp`):
+
+```bash
+./install.sh            # CODESIGN_IDENTITY=... to keep permission grants across reinstalls
+./uninstall.sh
+```
+
+Diagnostics (debug builds): `--capture-test` (grab frames → `capture-test.ppm`),
+`--input-test` (moves the pointer and types — focus a text editor first),
+`--auth-test`, `--clearcodec-test`.
+
+## Limitations
+
+- **Lock screen / login window** can't be captured or controlled by a user agent;
+  with `--lock-on-release` the next session needs a local unlock.
+- One display at a time (choose with `--capture-display`).
+
+## License
+
+Apache-2.0 (compatible with libfreerdp).

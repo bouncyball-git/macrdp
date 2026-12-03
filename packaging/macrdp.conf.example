@@ -1,0 +1,108 @@
+# macrdp configuration — install to ~/.config/macrdp/macrdp.conf
+# Keys are the long CLI flag names; command-line arguments override these.
+# Lines are "key = value" (or "key value"); '#' starts a comment.
+
+# --- Network ---
+# bind = 0.0.0.0          # listen address (default: all interfaces)
+port = 3389
+
+# --- Logging ---
+# Three destinations, pick one (default: stderr — what you see when running in a
+# terminal). 'log' writes to a file directly; 'syslog' hands messages to the
+# unified log with real severities (Console.app, `log stream --process macrdp`).
+#
+# A bare filename lands in ~/.config/macrdp/log/ (created automatically); an
+# absolute path is used as given.
+log = macrdp.log            # -> ~/.config/macrdp/log/macrdp.log
+# log = /var/log/macrdp.log   # absolute path, if you prefer
+# syslog = true
+#
+# Syslog facility (implies syslog = true): daemon (default), user, local0..local7,
+# auth, authpriv, syslog.
+# syslog-facility = local0
+#
+# Minimum level to emit: debug, info (default), warn, error. Applies to FreeRDP's
+# own messages too — 'debug' also enables FreeRDP's debug output, which is very
+# chatty but is what you want when reporting a bug.
+log-level = info
+
+# --- Client ---
+# Respect the client's requested resolution (MS-RDPEDISP Display Control). When the
+# client reports a viewport smaller than the captured monitor, macrdp downscales the
+# stream into it (aspect preserved, never upscaled) instead of leaving the client to
+# scroll or rescale a too-large desktop. The pointer is mapped back onto the real
+# monitor, and the server's own displays are never reconfigured.
+# On by default; set false to always stream the monitor 1:1.
+# Example: a 1920x1200 monitor on a 1920x1080 client becomes 1728x1080.
+respect-client-resolution = true
+
+# --- Access control ---
+# Who may connect (repeatable). Defaults to the user macrdp runs as.
+# allow-user = alice
+# allow-user = bob
+# PAM service. If /etc/pam.d/macrdp is not installed, macrdp falls back to the
+# stock 'chkpasswd' service (local account password), so nothing needs root.
+pam-service = macrdp
+
+# Hold the session this many seconds for the owner to reconnect after a drop.
+reconnect-window = 30
+
+# Release the screen capture this many seconds after the last client disconnects.
+# Until then the capture is only paused, so a quick reconnect resumes it; once it
+# elapses the stream is closed. 0 = release immediately on disconnect. Default 3.
+capture-idle-timeout = 3
+
+# On disconnect the session is left as-is by default (desktop keeps running
+# unlocked; reconnect within the window resumes). Uncomment one to harden:
+# lock-on-release = true    # lock the screen — NOTE: macrdp cannot unlock it
+#                           # remotely; the next session needs a local unlock
+# logout-on-release = true  # log the user out instead (destructive)
+
+# --- Encoding (AVC420 / H.264 for desktop clients) ---
+# Backend: auto | videotoolbox | x264.  auto = VideoToolbox (hardware), then x264.
+h264-encoder = auto
+# Bitrate in kbps, 0 = auto (scaled to the resolution, ~16.6 Mbps at 1440p).
+h264-bitrate = 0
+# Codec selection: auto | clear | no-avc.
+#   auto   = full-frame AVC420/H.264 on AVC-capable clients (fast + smooth, the
+#            recommended default); RemoteFX Progressive on mobile clients.
+#   clear  = force lossless ClearCodec, damage-tracked (pixel-perfect text, but
+#            EXPERIMENTAL and much heavier on photographic/video content).
+#   no-avc = never use AVC/H.264; force RemoteFX Progressive for every client
+#            (e.g. to avoid H.264 entirely).
+codec = auto
+# Shorthand for codec=no-avc:
+# no-avc = true
+
+# --- Redirections ---
+# Clipboard sharing (text + images) between the client and the Mac, both
+# directions. The RDP client must also enable clipboard redirection. On by default;
+# set to false to disable.
+# clipboard = true
+
+# Audio output redirection: stream the Mac's sound to the RDP client (the mix of
+# everything playing, captured with ScreenCaptureKit). The RDP client must enable
+# "remote audio playback". On by default.
+# audio = true
+
+# --- Security ---
+# Default auth is TLS + PAM (connect with your system username + password).
+#
+# NLA (Network Level Authentication) authenticates before the desktop is exposed
+# and is what Windows mstsc/Android clients expect. The 'ntlm-sam' key below is
+# its master switch:
+#   - uncommented: use NLA when the SAM file exists, else fall back to TLS + PAM;
+#   - commented:   never use NLA, even if the SAM file is present.
+# NLA uses NTLM against a local SAM file (Kerberos is never advertised — there is
+# no domain/KDC). Its password is SEPARATE from your system login (NTLM can't use
+# PAM); provision it with `macrdp --set-nla-password`, which writes the NT hash to
+# the SAM file below. Connect with your username and that NLA password.
+ntlm-sam = ~/.config/macrdp/sam
+
+# --- Capture / input ---
+# capture-display = 815E6A20-...   # display UUID (see macrdp --list-displays); default: main display
+#
+# Modifier layout: default (Ctrl→Control, Alt→Option, Win→Command — right for Mac
+# clients, which send Cmd as Win) or ctrl-cmd (Ctrl⇄Command swapped, so a PC
+# user's Ctrl+C / Ctrl+V / Ctrl+Z work as they expect).
+# modifiers = ctrl-cmd

@@ -1,0 +1,5 @@
+# PAM service for macrdp — optional; install to /etc/pam.d/macrdp (as root).
+# Without it macrdp uses the stock /etc/pam.d/chkpasswd, which is equivalent:
+# a local Open Directory password check for the connecting user.
+auth       required       pam_opendirectory.so
+account    required       pam_opendirectory.so
