@@ -1,5 +1,6 @@
 /deps/
 /build/
+/dist/
 /compile_commands.json
 *.ppm
 .DS_Store

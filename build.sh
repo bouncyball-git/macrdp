@@ -1,12 +1,15 @@
 #!/bin/sh
 # Configure and build macrdp in one or more modes; each mode builds in build/<mode>/.
 #
-#   ./build.sh [debug] [release] [asan] [fuzz] [--clean]
+#   ./build.sh [debug] [release] [asan] [fuzz] [-package] [--clean]
 #
 #   debug    (default) -O0 -g, diagnostics on   -> build/debug/macrdp
 #   release  optimized, no diagnostic modes    -> build/release/macrdp
 #   asan     AddressSanitizer + UBSan          -> build/asan/macrdp
 #   fuzz     libFuzzer config-parser harness   -> build/fuzz/fuzz_config
+#   -package release build, then a self-contained, signed macrdp.app and
+#            dist/macrdp-<version>-<arch>.dmg/.zip (scripts/package.py);
+#            CODESIGN_IDENTITY="Developer ID Application: …" signs for real
 #
 # FreeRDP must be built first: scripts/build-freerdp.sh
 set -eu
@@ -14,14 +17,20 @@ cd "$(dirname "$0")"
 
 MODES=""
 CLEAN=0
+PACKAGE=0
 for a in "$@"; do
 	case "$a" in
 		debug | release | asan | fuzz) MODES="$MODES $a" ;;
+		-package | --package | package) PACKAGE=1 ;;
 		--clean) CLEAN=1 ;;
-		-h | --help) sed -n '2,12p' "$0"; exit 0 ;;
+		-h | --help) awk 'NR > 1 && /^#/ { print; next } NR > 1 { exit }' "$0"; exit 0 ;;
 		*) echo "build.sh: unknown argument '$a'" >&2; exit 1 ;;
 	esac
 done
+# Packaging needs the release build.
+if [ "$PACKAGE" = 1 ]; then
+	case " $MODES " in *" release "*) ;; *) MODES="$MODES release" ;; esac
+fi
 [ -n "$MODES" ] || MODES=debug
 
 [ -f deps/install/lib/pkgconfig/freerdp-server3.pc ] || {
@@ -49,3 +58,8 @@ for m in $MODES; do
 	cmake --build "$dir" -j"$jobs"
 	echo "Built $dir [$m]"
 done
+
+if [ "$PACKAGE" = 1 ]; then
+	[ "$CLEAN" = 1 ] && rm -rf dist
+	python3 scripts/package.py build/release dist
+fi

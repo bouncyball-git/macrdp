@@ -45,7 +45,16 @@ scripts/build-freerdp.sh      # once: FreeRDP 3.34.1 server stack -> deps/instal
 ./build.sh                    # debug   -> build/debug/macrdp
 ./build.sh release            # release -> build/release/macrdp
                               # (each build also assembles macrdp.app beside it)
+./build.sh -package           # release + self-contained dist/macrdp.app,
+                              # dist/macrdp-<version>-<arch>.dmg and .zip
 ```
+
+`-package` copies every non-system library the app uses (FreeRDP, Homebrew's
+FFmpeg/OpenSSL and their codecs) into `macrdp.app/Contents/Frameworks`, relinks
+them, ships their licence notices in `Contents/Resources/licenses/`, and signs
+the app — ad-hoc, or with `CODESIGN_IDENTITY="Developer ID Application: …"`.
+The app requires the newest macOS any bundled library was built for (Homebrew
+builds for the running macOS); its `LSMinimumSystemVersion` says which.
 
 ## Run
 
