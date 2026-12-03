@@ -65,6 +65,7 @@ typedef struct
 	/* Input received from the client (diagnostics, logged periodically). */
 	unsigned             in_keys, in_unicode, in_mouse, in_rel, in_logged;
 	UINT64               in_log_ms;
+	BOOL                 dbg_held; /* a button is down (debug logging only) */
 	UINT16               surface_id; /* base/first surface id */
 	/* Streamed surfaces: one covering the whole capture normally, or one per monitor
 	 * when the grab is the whole multi-output desktop (filled by macrdp_gfx_*). */

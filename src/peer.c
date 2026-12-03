@@ -294,6 +294,16 @@ static BOOL peer_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 {
 	macrdp_peer_context* ctx = (macrdp_peer_context*)input->context;
 	ctx->in_mouse++;
+	/* Drag diagnostics (--log-level debug): every pointer PDU that carries a button
+	 * flag, and every move while a button is held. */
+	if (flags & (PTR_FLAGS_BUTTON1 | PTR_FLAGS_BUTTON2 | PTR_FLAGS_BUTTON3))
+	{
+		ctx->dbg_held = (flags & PTR_FLAGS_DOWN) != 0;
+		wlog_debug("input: ptr 0x%04X at (%u,%u)%s", flags, x, y,
+		           (flags & PTR_FLAGS_DOWN) ? " DOWN" : " up");
+	}
+	else if (ctx->dbg_held)
+		wlog_debug("input: ptr 0x%04X at (%u,%u) [held]", flags, x, y);
 	if (!ctx->input)
 		return TRUE;
 
@@ -682,8 +692,8 @@ static BOOL peer_configure(freerdp_peer* client, const macrdp_peer_params* param
 #define MACRDP_CURSOR_MAX 256
 
 /* Send the cursor shape as an RDP pointer update. The compositor gives us 32bpp
- * BGRA top-down; RDP wants a bottom-up XOR mask plus a 1bpp AND mask (left all-zero
- * — transparency comes from the BGRA alpha for 32bpp pointers). Cursors larger than
+ * BGRA top-down; RDP wants a bottom-up XOR mask plus a 1bpp AND mask (set where
+ * the cursor is mostly transparent, for clients that ignore the alpha channel). Cursors larger than
  * the legacy 96x96 color-pointer limit use the Large Pointer update when the client
  * negotiated it, else are skipped (the previous shape stays). */
 static BOOL peer_send_pointer_shape(freerdp_peer* client, const macrdp_cursor_state* cs,
@@ -723,9 +733,27 @@ static BOOL peer_send_pointer_shape(freerdp_peer* client, const macrdp_cursor_st
 		free(andMask);
 		return FALSE;
 	}
-	for (int y = 0; y < h; y++) /* flip to bottom-up */
-		memcpy(xorMask + (size_t)(h - 1 - y) * xorStride, bgra + (size_t)y * xorStride,
-		       (size_t)xorStride);
+	/* Both masks are bottom-up. Not every client honours the 32bpp alpha channel
+	 * (Windows clients were seen drawing the transparent area as a black box), so
+	 * also describe transparency in the 1bpp AND mask: pixels under half alpha
+	 * (shadow, soft edges) become "keep the screen" (AND=1, XOR=0); the rest stay as
+	 * they are, so alpha-aware clients still get smooth edges on the shape itself. */
+	for (int y = 0; y < h; y++)
+	{
+		const uint8_t* src = bgra + (size_t)y * xorStride;
+		uint8_t*       dst = xorMask + (size_t)(h - 1 - y) * xorStride;
+		uint8_t*       and = andMask + (size_t)(h - 1 - y) * andStride;
+		for (int x = 0; x < w; x++)
+		{
+			if (src[x * 4 + 3] < 128)
+			{
+				memset(dst + x * 4, 0, 4);
+				and[x / 8] |= (uint8_t)(0x80 >> (x % 8));
+			}
+			else
+				memcpy(dst + x * 4, src + x * 4, 4);
+		}
+	}
 
 	rdpPointerUpdate* pointer = context->update->pointer;
 	BOOL              ok;
