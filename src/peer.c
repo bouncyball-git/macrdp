@@ -479,7 +479,23 @@ static BOOL peer_activate(freerdp_peer* client)
 	rdpSettings*         settings = client->context->settings;
 
 	/* The GFX surface is created at the capture size, so the client desktop must
-	 * match (surface ≤ desktop — see PLAN.md §4). Resize it to the capture size. */
+	 * match (surface ≤ desktop — see PLAN.md §4). A GFX client gets the new size from
+	 * ResetGraphics when the surface is built, so just record it: a DesktopResize
+	 * here re-runs the capability exchange, and clients that send Refresh Rect in
+	 * that window (Windows App does) are dropped by libfreerdp ("refresh rect request
+	 * from client before activation") — an endless connect/reconnect loop. */
+	if (ctx->cap_w > 0 && ctx->gfx &&
+	    ((int)freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth) != ctx->cap_w ||
+	     (int)freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight) != ctx->cap_h))
+	{
+		if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, (UINT32)ctx->cap_w) ||
+		    !freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, (UINT32)ctx->cap_h))
+			return FALSE;
+		wlog_info("peer: client desktop will be %dx%d (set by ResetGraphics)", ctx->cap_w,
+		          ctx->cap_h);
+	}
+
+	/* Non-GFX clients only know the size from (re)activation. */
 	if (ctx->cap_w > 0 &&
 	    ((int)freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth) != ctx->cap_w ||
 	     (int)freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight) != ctx->cap_h))
@@ -547,6 +563,22 @@ static void peer_begin_resize(freerdp_peer* client, macrdp_peer_context* ctx,
 	macrdp_gfx_set_view(ctx, ci->width, ci->height); /* view → surfaces + cap_w/cap_h */
 	(void)freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, (UINT32)ctx->cap_w);
 	(void)freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, (UINT32)ctx->cap_h);
+
+	/* With GFX up, resize in place: ResetGraphics + a new surface carry the new
+	 * desktop size, and the peer loop restarts session + input. This is what Windows
+	 * servers do; a DesktopResize (deactivate/reactivate) instead gets clients that
+	 * send Refresh Rect mid-reactivation dropped by libfreerdp (see peer_activate). */
+	if (ctx->gfx && ctx->gfx_opened)
+	{
+		if (macrdp_gfx_resize(ctx))
+		{
+			ctx->caps_ready = TRUE;
+			ctx->resizing = FALSE;
+			wlog_info("peer: resized in place to %dx%d (ResetGraphics)", ctx->cap_w, ctx->cap_h);
+			return;
+		}
+		wlog_warn("peer: in-place resize failed — falling back to DesktopResize");
+	}
 
 	ctx->caps_ready = FALSE;       /* the surface is stale until rebuilt post-reactivation */
 	ctx->resizing = TRUE;          /* peer_activate rebuilds the surface + re-arms caps_ready */
