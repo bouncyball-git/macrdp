@@ -133,8 +133,10 @@ install(TARGETS macrdp RUNTIME DESTINATION bin)
 configure_file(packaging/macos/Info.plist.in ${CMAKE_BINARY_DIR}/Info.plist @ONLY)
 set(MACRDP_APP ${CMAKE_BINARY_DIR}/macrdp.app)
 add_custom_command(TARGET macrdp POST_BUILD
-	COMMAND ${CMAKE_COMMAND} -E make_directory ${MACRDP_APP}/Contents/MacOS
+	COMMAND ${CMAKE_COMMAND} -E make_directory ${MACRDP_APP}/Contents/MacOS ${MACRDP_APP}/Contents/Resources
 	COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_BINARY_DIR}/Info.plist ${MACRDP_APP}/Contents/Info.plist
+	# App icon (scripts/make-icon.swift draws it).
+	COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/packaging/macos/macrdp.icns ${MACRDP_APP}/Contents/Resources/macrdp.icns
 	# Copy beside, then rename over: a running macrdp keeps its own (old) file instead
 	# of having its executable rewritten under it.
 	COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:macrdp> ${MACRDP_APP}/Contents/MacOS/macrdp.new

@@ -149,6 +149,7 @@ def main():
     shutil.copy2(plist_src, os.path.join(app, "Contents/Info.plist"))
     shutil.copy2(os.path.join(ROOT, "LICENSE"), res)
     shutil.copy2(os.path.join(ROOT, "packaging/macrdp.conf.example"), res)
+    shutil.copy2(os.path.join(ROOT, "packaging/macos/macrdp.icns"), res)
     print(f"==> macrdp {version} ({arch}) -> {app}")
 
     # 1. Dependency closure: real path -> bundled file name, and each Mach-O's

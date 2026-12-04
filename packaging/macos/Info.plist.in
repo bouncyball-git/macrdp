@@ -12,6 +12,8 @@
 	<string>macrdp</string>
 	<key>CFBundleDisplayName</key>
 	<string>macrdp</string>
+	<key>CFBundleIconFile</key>
+	<string>macrdp</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
